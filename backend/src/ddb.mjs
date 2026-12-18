@@ -22,8 +22,11 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 // --- hazards ---------------------------------------------------------------
 
 export async function putHazard(h) {
-  // Write through to the read cache. Durability stays here; reads go to Redis.
-  await store.cacheHazard(h).catch(e => console.error('cacheHazard', e.message));
+  // Write through to the read cache, stamped with the same expiry DynamoDB
+  // gets. Caching the unstamped object left cached hazards reporting
+  // expiresAt 0, so a client could not tell when they lapse.
+  const stamped = { ...h, ttl: nowSec() + CONFIG.hazardTtlSec };
+  await store.cacheHazard(stamped).catch(e => console.error('cacheHazard', e.message));
   await ddb.send(new PutItemCommand({
     TableName: TABLE,
     Item: marshall({
@@ -31,7 +34,7 @@ export async function putHazard(h) {
       // Sparse GSI keys: lets the control room list hazards without a scan.
       gsi1pk: h.sim ? 'HAZARD#SIM' : 'HAZARD#LIVE',
       gsi1sk: String(h.createdAt ?? Date.now()),
-      ...h, ttl: nowSec() + CONFIG.hazardTtlSec
+      ...stamped
     }, { removeUndefinedValues: true })
   }));
 }

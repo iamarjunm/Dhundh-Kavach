@@ -203,7 +203,9 @@ async function run() {
   // Shift the whole run sideways by a few hundred metres each time. Hazards
   // live for ten minutes, so without this a second run merges into the first
   // and inherits its kind - a brake scenario announcing a crash.
-  const jitter = (Math.random() - 0.5) * 0.02;
+  // Nine cells reach about three kilometres, so runs must be further apart
+  // than that or a new run inherits the previous one's hazards and traffic.
+  const jitter = (Math.random() - 0.5) * 0.12;
   const pts = road.points.map(([la, lo]) => [la + jitter, lo + jitter]);
   const cum = measure(pts), total = cum.at(-1);
   $('whoB').textContent = s.cls === 'truck' ? 'Following truck' : 'Following vehicle';

@@ -9,6 +9,7 @@ import * as ddb from './ddb.mjs';
 import * as hz from './hazard.mjs';
 import { send, sendMany, err } from './send.mjs';
 import { turnState } from './turn.mjs';
+import * as stop from './stopping.mjs';
 import { resolveLang, SUPPORTED, LANGUAGES } from './i18n.mjs';
 import * as fog from './fog.mjs';
 
@@ -240,9 +241,16 @@ async function onPing(event, connId, conn, m) {
     const cached = await store.hazardsInCells(geo.neighbourCells(m.lat, m.lon));
     const hazards = cached.hit ? cached.hazards
       : await ddb.activeHazardsInCells(geo.neighbourCells(m.lat, m.lon));
+    // Nine cells span about three kilometres, so the snapshot has to filter by
+    // distance as well as direction. Without it a driver was told about
+    // hazards two kilometres away, well outside the radius they can be
+    // warned about.
+    const weather = await store.getCellFog(cell);
+    const radius = stop.alertRadiusForVisibility(weather?.visibilityM ?? null, CONFIG.alertRadiusM);
     const ahead = hazards.filter(h =>
       geo.sameDirection(h.heading, heading, CONFIG.headingToleranceDeg) &&
-      geo.isAhead(m.lat, m.lon, heading, h.lat, h.lon, CONFIG.aheadToleranceDeg)
+      geo.isAhead(m.lat, m.lon, heading, h.lat, h.lon, CONFIG.aheadToleranceDeg) &&
+      geo.distanceM(m.lat, m.lon, h.lat, h.lon) <= radius
     );
     const near = await store.vehiclesNear(m.lat, m.lon, CONFIG.alertRadiusM);
     await send(event, connId, {
