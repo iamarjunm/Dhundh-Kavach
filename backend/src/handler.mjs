@@ -177,6 +177,10 @@ async function onPing(event, connId, conn, m) {
   if (!Number.isFinite(m.lat) || !Number.isFinite(m.lon) || !Number.isFinite(m.speed)) {
     await send(event, connId, err('BAD_PAYLOAD', 'lat, lon and speed required')); return ok();
   }
+  if (!geo.validCoords(m.lat, m.lon)) {
+    await send(event, connId, err('BAD_PAYLOAD',
+      `lat must be within +/-${geo.MAX_LAT} and lon within +/-180`)); return ok();
+  }
   if (Number.isFinite(m.acc) && m.acc > CONFIG.maxAccuracyM) {
     await send(event, connId, err('STALE_POSITION', 'gps accuracy too poor', true)); return ok();
   }
@@ -255,6 +259,10 @@ async function onHazard(event, connId, conn, m) {
   if (conn.role === 'control') { await send(event, connId, err('WRONG_ROLE', 'control cannot report')); return ok(); }
   if (!m.clientEventId || !Number.isFinite(m.lat) || !Number.isFinite(m.lon)) {
     await send(event, connId, err('BAD_PAYLOAD', 'clientEventId, lat, lon required')); return ok();
+  }
+  if (!geo.validCoords(m.lat, m.lon)) {
+    await send(event, connId, err('BAD_PAYLOAD',
+      `lat must be within +/-${geo.MAX_LAT} and lon within +/-180`)); return ok();
   }
   if (!['brake', 'crash', 'stopped', 'manual'].includes(m.kind)) {
     await send(event, connId, err('BAD_PAYLOAD', 'bad kind')); return ok();
@@ -396,7 +404,7 @@ async function onSimTick(event, connId, conn, m) {
   }
   const t0 = Date.now();
   const vehicles = (m.vehicles || [])
-    .filter(v => Number.isFinite(v.lat) && Number.isFinite(v.lon))
+    .filter(v => geo.validCoords(v.lat, v.lon))
     .map(v => ({
       connId: `sim:${v.vid}`, vid: v.vid, sid: `sim:${v.vid}`,
       lat: v.lat, lon: v.lon,

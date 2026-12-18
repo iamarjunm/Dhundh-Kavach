@@ -259,6 +259,18 @@ $('brake').onclick  = () => hazard({ kind:'brake', peak:7.8, durationMs:640 });
 $('crash').onclick  = () => hazard({ kind:'crash', peak:42, durationMs:300 });
 $('manual').onclick = () => hazard({ kind:'manual', manualKind:'object' });
 $('clearlog').onclick = () => $('log').textContent = '';
+
+// The dropdown used to only apply at connect time, which made it look broken.
+$('lang').onchange = () => {
+  if (follow && follow.readyState === 1) {
+    send(follow, { type: 'setLang', lang: $('lang').value });
+  } else {
+    log('mu', 'language will apply when you connect');
+  }
+};
+$('cls').onchange = () => {
+  if (follow && follow.readyState === 1) { sendPings(); log('mu', 'vehicle class sent with next ping'); }
+};
 $('disconnect').onclick = () => {
   if (driving) { clearInterval(driving); driving = null; $('drive').textContent = 'Start driving'; }
   if (keepalive) { clearInterval(keepalive); keepalive = null; }

@@ -75,3 +75,14 @@ export function urgencyFor(distanceM, kind, confidence) {
   if (confidence < 0.5 || distanceM > 700) return 'advisory';
   return 'warning';
 }
+
+// Redis GEO uses Web Mercator, which cannot represent latitudes beyond about
+// 85 degrees. A coordinate outside that range makes GEOADD throw, which used to
+// surface as an unhandled error and kill the request. A GPS glitch reporting
+// latitude 90 should be rejected cleanly, not break the session.
+export const MAX_LAT = 85.05112878;
+
+export function validCoords(lat, lon) {
+  return Number.isFinite(lat) && Number.isFinite(lon)
+    && Math.abs(lat) <= MAX_LAT && Math.abs(lon) <= 180;
+}

@@ -19,7 +19,12 @@ const SEVERITY = { manual: 1, brake: 2, stopped: 3, crash: 4 };
  * Returns { suppressed, reason } or { hazard, recipients }.
  */
 export async function intake(report, reporter) {
-  const { kind, lat, lon, gpsConfirmed } = report;
+  const { kind, lat, lon } = report;
+  // GPS confirmation means a measured speed drop backed up the accelerometer.
+  // A manual report is a button press: there is nothing for GPS to confirm, so
+  // the claim is ignored rather than earning a confidence bonus it has not
+  // earned. Otherwise a single tap could clear the alert floor on its own.
+  const gpsConfirmed = kind === 'manual' ? false : report.gpsConfirmed === true;
   const cell = geo.cellOf(lat, lon);
 
   // 1. The reporter must be near what it reports. A vehicle is a sensor, not a
@@ -92,9 +97,21 @@ export async function intake(report, reporter) {
       await ddb.putHazard(hazard);
     }
 
-    // Merging must not smuggle an unconfirmed hazard past the alert floor: a
-    // manual report joining a held hazard still warns nobody until their
-    // combined confidence clears it.
+    // A second report from a DIFFERENT vehicle is the confirmation the design
+    // asks for, so it clears the floor outright. Leaving it to accumulate meant
+    // three separate drivers had to press the button before anyone was warned,
+    // which is close to useless for a hazard only a human can see.
+    // Two phones in one car cannot do this: sameVehicle covers that.
+    if (!sameVehicle && (hazard.reports ?? 2) >= 2 && !hazard.confirmed) {
+      hazard = {
+        ...hazard,
+        confirmed: true,
+        confidence: Math.max(hazard.confidence, CONFIG.confidenceAlertFloor)
+      };
+      await ddb.putHazard(hazard);
+    }
+
+    // Anything that still has not been independently confirmed stays held.
     if (hazard.confidence < CONFIG.confidenceAlertFloor) {
       return { suppressed: true, reason: 'awaiting_confirmation', hazard, merged: true };
     }
@@ -175,6 +192,7 @@ export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
     // has, not from raw metres: a loaded truck at 90 needs three times the
     // distance of a car at 50.
     const cls = veh.classOf(v.vehicleClass);
+    const safe = stop.safeSpeedDetail(visibilityM ?? Infinity, cls, 'fog', R);
     out.push({
       connId: v.connId,
       vid: v.vid,
@@ -193,10 +211,10 @@ export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
       // The speed at which this vehicle could stop inside what its driver can
       // actually see, on this bend. Null when visibility is unknown.
       // With no visibility reading, fall back to what the bend and the road
-      // allow. A driver should never be shown "unknown".
-      safeSpeedKmh: Math.round(
-        stop.safeSpeedForVisibilityMs(visibilityM ?? Infinity, cls, 'fog', R) * 3.6),
-      safeSpeedBasis: visibilityM == null ? 'road' : 'visibility'
+      // allow. A driver should never be shown "unknown", and should be told
+      // which of the three limits is actually binding.
+      safeSpeedKmh: Math.round(safe.speedMs * 3.6),
+      safeSpeedBasis: safe.basis
     });
   }
   return out;

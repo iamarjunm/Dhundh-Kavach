@@ -88,23 +88,37 @@ export function advisedSpeedMs(distanceM, speedMs, vehicleClass = 'car', radiusM
  * less a safety margin.
  */
 export function safeSpeedForVisibilityMs(visibilityM, vehicleClass = 'car', surface = 'fog', radiusM = Infinity, roadLimitKmh = null) {
+  return safeSpeedDetail(visibilityM, vehicleClass, surface, radiusM, roadLimitKmh).speedMs;
+}
+
+/**
+ * The safe speed AND which constraint actually produced it.
+ * Three things cap a speed - how far you can see, how tight the bend is, and
+ * what the road allows - and reporting the wrong one is misleading: telling a
+ * driver their limit comes from visibility when they can see seven kilometres
+ * is nonsense.
+ */
+export function safeSpeedDetail(visibilityM, vehicleClass = 'car', surface = 'fog', radiusM = Infinity, roadLimitKmh = null) {
   const t = CONFIG.assumedReactionS;
   const a = veh.maxDecel(vehicleClass, surface);
 
-  // Visibility limit: stop inside what you can see, with a margin.
-  let v = Infinity;
+  let visibilityMs = Infinity;
   if (Number.isFinite(visibilityM) && visibilityM > 0) {
     const usable = visibilityM / CONFIG.visibilityMargin;
-    v = -a * t + Math.sqrt(Math.max(0, (a * t) ** 2 + 2 * a * usable));
+    visibilityMs = -a * t + Math.sqrt(Math.max(0, (a * t) ** 2 + 2 * a * usable));
   }
 
-  // The bend has its own limit, whatever the visibility.
   const curveKmh = road.curveDesignSpeedKmh(radiusM);
-  if (Number.isFinite(curveKmh)) v = Math.min(v, curveKmh / 3.6);
+  const curveMs = Number.isFinite(curveKmh) ? curveKmh / 3.6 : Infinity;
 
-  // And the road's own speed, so a clear day does not return a racing speed.
-  const limit = roadLimitKmh ?? CONFIG.defaultRoadLimitKmh;
-  return Math.max(0, Math.min(v, limit / 3.6));
+  const limitKmh = roadLimitKmh ?? CONFIG.defaultRoadLimitKmh;
+  const roadMs = limitKmh / 3.6;
+
+  const speedMs = Math.max(0, Math.min(visibilityMs, curveMs, roadMs));
+  const basis = speedMs === visibilityMs ? 'visibility'
+              : speedMs === curveMs ? 'curve'
+              : 'road';
+  return { speedMs, basis, visibilityMs, curveMs, roadMs };
 }
 
 /**
