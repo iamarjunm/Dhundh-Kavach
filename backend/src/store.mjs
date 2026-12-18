@@ -161,3 +161,81 @@ export async function newHazardAllowed(cell) {
 export async function quit() {
   if (client) { try { await client.quit(); } catch {} client = null; }
 }
+
+// --- alert state (stops alert storms) --------------------------------------
+// Contract: one alert per hazard per bucket crossing, urgency only ever rises.
+// Without this, every report on a hazard re-alerts everyone behind it.
+
+const ALERTED = connId => `veh:alerted:${connId}`;
+const URGENCY_RANK = { advisory: 1, warning: 2, critical: 3 };
+
+// Returns true if this alert is new information for this connection.
+export async function shouldAlert(connId, hazardId, bucket, urgency) {
+  const r = redis();
+  const field = hazardId;
+  const prev = await r.hget(ALERTED(connId), field);
+  if (prev) {
+    const [pBucket, pUrgency] = prev.split(':');
+    const closer = Number(bucket) < Number(pBucket);
+    const moreUrgent = (URGENCY_RANK[urgency] ?? 0) > (URGENCY_RANK[pUrgency] ?? 0);
+    if (!closer && !moreUrgent) return false;
+  }
+  const p = r.pipeline();
+  p.hset(ALERTED(connId), field, `${bucket}:${urgency}`);
+  p.expire(ALERTED(connId), CONFIG.hazardTtlSec);
+  await p.exec();
+  return true;
+}
+
+export async function alertedHazards(connId) {
+  try { return Object.keys(await redis().hgetall(ALERTED(connId))); }
+  catch { return []; }
+}
+
+export async function forgetAlert(connId, hazardId) {
+  try { await redis().hdel(ALERTED(connId), hazardId); } catch {}
+}
+
+// --- rate limiting ---------------------------------------------------------
+
+const RL = (connId, bucket) => `rl:${connId}:${bucket}`;
+
+/** Fixed-window counter. Returns {allowed, count}. */
+export async function rateLimit(connId, bucket, limit, windowMs) {
+  const r = redis();
+  const key = RL(connId, bucket);
+  const n = await r.incr(key);
+  if (n === 1) await r.pexpire(key, windowMs);
+  return { allowed: n <= limit, count: n };
+}
+
+// --- heading history, for U-turn and roundabout detection ------------------
+
+export async function headingHistory(sid) {
+  try {
+    return (await redis().lrange(TRACK(sid), 0, CONFIG.headingHistory - 1))
+      .map(Number).filter(Number.isFinite);
+  } catch { return []; }
+}
+
+// --- speed through a point, for the `passed` clear reason ------------------
+
+const PASS = hazardId => `haz:pass:${hazardId}`;
+
+export async function recordPassSpeed(hazardId, speedMs) {
+  const r = redis();
+  const p = r.pipeline();
+  p.lpush(PASS(hazardId), speedMs);
+  p.ltrim(PASS(hazardId), 0, CONFIG.passSamples - 1);
+  p.expire(PASS(hazardId), CONFIG.hazardTtlSec);
+  await p.exec();
+}
+
+/** True once enough vehicles have passed the point at near free-flow speed. */
+export async function hasTrafficResumed(hazardId) {
+  const vals = (await redis().lrange(PASS(hazardId), 0, -1)).map(Number).filter(Number.isFinite);
+  if (vals.length < CONFIG.passSamples) return false;
+  const sorted = [...vals].sort((a, b) => a - b);
+  const median = sorted[Math.floor(sorted.length / 2)] * 3.6;
+  return median >= CONFIG.passResumedKmh;
+}

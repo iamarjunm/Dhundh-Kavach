@@ -1,6 +1,18 @@
 {
-  "generatedAt": "2026-12-18T10:07:33.439Z",
+  "generatedAt": "2026-12-18T10:56:51.496Z",
   "region": "ap-southeast-2",
+  "languages": {
+    "hi": {
+      "name": "हिंदी",
+      "nameEn": "Hindi",
+      "voice": "Kajal"
+    },
+    "en": {
+      "name": "English",
+      "nameEn": "English",
+      "voice": "Kajal"
+    }
+  },
   "clips": [
     {
       "key": "hz_brake_1000",

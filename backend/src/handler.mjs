@@ -8,6 +8,21 @@ import * as store from './store.mjs';
 import * as ddb from './ddb.mjs';
 import * as hz from './hazard.mjs';
 import { send, sendMany, err } from './send.mjs';
+import { turnState } from './turn.mjs';
+import { resolveLang, SUPPORTED, LANGUAGES } from './i18n.mjs';
+
+// Fixed-window rate limit. Returns true when the message may proceed.
+async function allow(event, connId, bucket) {
+  const spec = CONFIG.rateLimits[bucket];
+  if (!spec) return true;
+  const [limit, windowMs] = spec;
+  const { allowed } = await store.rateLimit(connId, bucket, limit, windowMs);
+  if (!allowed && bucket !== 'ping' && bucket !== 'ack') {
+    await send(event, connId, err('RATE_LIMITED',
+      `${bucket} limited to ${limit} per ${windowMs / 1000}s`, true));
+  }
+  return allowed;
+}
 
 const ok = (statusCode = 200) => ({ statusCode });
 
@@ -17,6 +32,12 @@ export async function handler(event) {
   if (event?.source === 'aws.events') {
     try { await store.redis().ping(); } catch {}
     return ok();
+  }
+
+  // HTTP API events carry no connectionId.
+  if (event?.requestContext?.http) {
+    const { httpHandler } = await import('./http.mjs');
+    return httpHandler(event);
   }
 
   const rc = event.requestContext || {};
@@ -43,8 +64,11 @@ async function onConnect(event, connId) {
   if (pv !== '1')  return { statusCode: 400, body: 'unsupported protocol version' };
   if (!sid || !/^[0-9a-fA-F-]{10,64}$/.test(sid)) return { statusCode: 400, body: 'bad sid' };
   if (!['driver', 'control', 'sim'].includes(role)) return { statusCode: 400, body: 'bad role' };
+  // An unknown language falls back rather than failing: a driver who picked a
+  // language we have no clips for still gets warned, just in English.
+  const useLang = resolveLang(lang);
 
-  await ddb.putConnection(connId, { sid, role, lang });
+  await ddb.putConnection(connId, { sid, role, lang: useLang });
 
   // Newest connection per sid wins, so two tabs cannot split a phone's alerts.
   const stale = await ddb.claimSession(sid, connId);
@@ -69,23 +93,43 @@ async function onMessage(event, connId) {
   try { msg = JSON.parse(event.body || '{}'); }
   catch { await send(event, connId, err('BAD_PAYLOAD', 'not json')); return ok(); }
 
+  // Global flood guard. Breaching this closes the socket, per the contract.
+  const flood = await store.rateLimit(connId, 'any',
+    CONFIG.rateLimits.any[0], CONFIG.rateLimits.any[1]);
+  if (!flood.allowed) {
+    await send(event, connId, err('RATE_LIMITED', 'too many frames', true));
+    return { statusCode: 429 };
+  }
+
   const conn = await ddb.getConnection(connId);
   if (!conn) { await send(event, connId, err('INTERNAL', 'unknown connection', true)); return ok(); }
 
   switch (msg.type) {
+    case 'subscribe': return onSubscribe(event, connId, conn, msg);
     case 'ping':     return onPing(event, connId, conn, msg);
     case 'hazard':   return onHazard(event, connId, conn, msg);
     case 'reaction': return onReaction(event, connId, conn, msg);
     case 'ack':      return onAck(conn, msg);
     case 'simTick':  return onSimTick(event, connId, conn, msg);
+    case 'getConfig':
+      await send(event, connId, { type: 'config', config: clientConfig(CONFIG.fogMode) });
+      return ok();
     case 'hello':
       await send(event, connId, {
         type: 'connected',
         sid: conn.sid,
         serverTime: Date.now(),
+        lang: conn.lang,
+        languages: SUPPORTED.map(k => ({ code: k, name: LANGUAGES[k].name })),
         config: clientConfig(CONFIG.fogMode)
       });
       return ok();
+    case 'setLang': {
+      const next = resolveLang(msg.lang);
+      await ddb.putConnection(connId, { sid: conn.sid, role: conn.role, lang: next });
+      await send(event, connId, { type: 'langChanged', lang: next });
+      return ok();
+    }
     case 'hb':       await send(event, connId, { type: 'pong', ts: Date.now() }); return ok();
     default:
       await send(event, connId, err('UNKNOWN_TYPE', `unknown type ${msg.type}`));
@@ -97,6 +141,7 @@ async function onMessage(event, connId) {
 
 async function onPing(event, connId, conn, m) {
   if (conn.role !== 'driver') { await send(event, connId, err('WRONG_ROLE', 'ping is for drivers')); return ok(); }
+  if (!(await allow(event, connId, 'ping'))) return ok();
   if (!Number.isFinite(m.lat) || !Number.isFinite(m.lon) || !Number.isFinite(m.speed)) {
     await send(event, connId, err('BAD_PAYLOAD', 'lat, lon and speed required')); return ok();
   }
@@ -118,6 +163,11 @@ async function onPing(event, connId, conn, m) {
   await store.upsertPosition(connId, {
     sid: conn.sid, lat: m.lat, lon: m.lon, heading, speed: m.speed, cell
   });
+
+  // Anything we already warned this vehicle about that is now behind it, or
+  // whose traffic has resumed, gets cleared. A driver must stop being warned
+  // about a hazard they have driven past.
+  await emitClears(event, connId, m, heading);
 
   // Snapshot on entering a new cell, plus the cell ahead: at 80 km/h the
   // hazard that matters is already in the next cell.
@@ -158,6 +208,18 @@ async function onHazard(event, connId, conn, m) {
   if (m.kind === 'manual' && !['accident','stopped','object','fog'].includes(m.manualKind)) {
     await send(event, connId, err('BAD_PAYLOAD', 'manualKind required for manual')); return ok();
   }
+  if (!(await allow(event, connId, 'hazard'))) return ok();
+  if (m.kind === 'manual' && !(await allow(event, connId, 'manual'))) return ok();
+
+  // A vehicle mid-turn cannot say what is "ahead", and one that has just turned
+  // round would otherwise alert the carriageway it just left.
+  const recent = await store.headingHistory(conn.sid);
+  const turn = turnState(recent);
+  if (!turn.ok && m.kind !== 'crash') {
+    console.log(JSON.stringify({ evt: 'suppressed', reason: turn.reason, kind: m.kind }));
+    await send(event, connId, { type: 'hazardAck', accepted: false, reason: turn.reason });
+    return ok();
+  }
 
   const reporter = await store.getPosition(connId);
   if (!reporter) { await send(event, connId, err('NO_POSITION', 'send a ping first', true)); return ok(); }
@@ -184,7 +246,20 @@ async function onHazard(event, connId, conn, m) {
   const { hazard, recipients } = result;
 
   // ---- alert first ----
-  const frames = recipients.map(r => ({ connId: r.connId, payload: hz.alertFrame(hazard, r) }));
+  // One alert per hazard per bucket crossing, urgency only ever rising. Without
+  // this every report on a hazard re-alerts everyone behind it.
+  const fresh = [];
+  await Promise.all(recipients.map(async r => {
+    if (await store.shouldAlert(r.connId, hazard.hazardId, r.bucket, r.urgency)) fresh.push(r);
+  }));
+  // Each listener hears their own language, resolved per recipient.
+  const langs = new Map(await Promise.all(fresh.map(async r => {
+    const c = await ddb.getConnection(r.connId);
+    return [r.connId, c?.lang];
+  })));
+  const frames = fresh.map(r => ({
+    connId: r.connId, payload: hz.alertFrame(hazard, r, langs.get(r.connId))
+  }));
   const delivered = await sendMany(event, frames);
 
   // ---- persist after ----
@@ -195,7 +270,8 @@ async function onHazard(event, connId, conn, m) {
 
   console.log(JSON.stringify({
     evt: 'hazard', hazardId: hazard.hazardId, kind: hazard.kind,
-    merged: !!result.merged, candidates: recipients.length, delivered
+    merged: !!result.merged, candidates: recipients.length,
+    fresh: fresh.length, delivered
   }));
   return ok();
 }
@@ -209,6 +285,8 @@ async function onReaction(event, connId, conn, m) {
 }
 
 async function onAck(conn, m) {
+  // deliberately unthrottled beyond the global guard: acks are small and
+  // dropping them only costs us a latency sample.
   console.log(JSON.stringify({
     evt: 'ack', alertId: m.alertId, hazardId: m.hazardId,
     played: m.played !== false, latencyMs: m.playedAt ? Date.now() - m.playedAt : null
@@ -253,7 +331,7 @@ async function onSimTick(event, connId, conn, m) {
       reports: 1
     };
     for (const r of hz.recipientsFrom(vehicles, hazard, src)) {
-      const { type, ...rest } = hz.alertFrame(hazard, r);
+      const { type, ...rest } = hz.alertFrame(hazard, r, conn.lang);
       alerts.push({ vid: r.vid, ...rest });
     }
   }
@@ -268,4 +346,112 @@ async function onSimTick(event, connId, conn, m) {
     });
   }
   return ok();
+}
+
+// --- clearing --------------------------------------------------------------
+// Three reasons a hazard stops applying to a vehicle: it is now behind them,
+// traffic through it has resumed, or it expired. The first is per-vehicle, the
+// other two are global to the hazard.
+async function emitClears(event, connId, m, heading) {
+  const alerted = await store.alertedHazards(connId);
+  if (!alerted.length) return;
+
+  const active = await ddb.activeHazardsInCells(geo.neighbourCells(m.lat, m.lon));
+  const byId = new Map(active.map(h => [h.hazardId, h]));
+
+  for (const hazardId of alerted) {
+    const h = byId.get(hazardId);
+
+    // Gone from the table, or TTL'd out.
+    if (!h) {
+      await store.forgetAlert(connId, hazardId);
+      await send(event, connId, { type: 'clear', hazardId, reason: 'expired' });
+      continue;
+    }
+
+    const dist = geo.distanceM(m.lat, m.lon, h.lat, h.lon);
+
+    // Driven past it: record how fast, then stop warning this vehicle.
+    if (!geo.isAhead(m.lat, m.lon, heading, h.lat, h.lon, CONFIG.aheadToleranceDeg)) {
+      if (dist < CONFIG.alertRadiusM) await store.recordPassSpeed(hazardId, m.speed);
+      await store.forgetAlert(connId, hazardId);
+      await send(event, connId, { type: 'clear', hazardId, reason: 'passed' });
+      continue;
+    }
+
+    // Enough vehicles have since driven through it at normal speed.
+    if (await store.hasTrafficResumed(hazardId)) {
+      await ddb.markCleared(h.cell, hazardId, 'passed');
+      await store.forgetAlert(connId, hazardId);
+      await send(event, connId, { type: 'clear', hazardId, reason: 'passed' });
+    }
+  }
+}
+
+// --- control room ----------------------------------------------------------
+async function onSubscribe(event, connId, conn, m) {
+  if (conn.role !== 'control') {
+    await send(event, connId, err('WRONG_ROLE', 'subscribe requires role=control'));
+    return ok();
+  }
+  if (!(await allow(event, connId, 'subscribe'))) return ok();
+
+  const bbox = m.bbox;
+  if (!Array.isArray(bbox) || bbox.length !== 4 || !bbox.every(Number.isFinite)) {
+    await send(event, connId, err('BAD_PAYLOAD', 'bbox must be [south, west, north, east]'));
+    return ok();
+  }
+  const [s, w, n, e] = bbox;
+  if (n <= s || e <= w) {
+    await send(event, connId, err('BAD_PAYLOAD', 'bbox is inverted'));
+    return ok();
+  }
+  if ((n - s) > CONFIG.controlBboxMaxDeg || (e - w) > CONFIG.controlBboxMaxDeg) {
+    await send(event, connId, err('BBOX_TOO_LARGE',
+      `bbox must be under ${CONFIG.controlBboxMaxDeg} degrees on each side`, true));
+    return ok();
+  }
+
+  // One fleet frame per subscribe. The control client re-sends at whatever
+  // interval it wants: EventBridge cannot push faster than once a minute, and
+  // a live map needs seconds, so the client drives the cadence.
+  await send(event, connId, await fleetFrame(bbox, m.includeSim === true));
+  return ok();
+}
+
+async function fleetFrame(bbox, includeSim) {
+  const [s, w, n, e] = bbox;
+  const midLat = (s + n) / 2, midLon = (w + e) / 2;
+  // Radius that covers the whole bbox from its centre.
+  const radius = geo.distanceM(midLat, midLon, n, e);
+
+  const [vehicles, hazards] = await Promise.all([
+    store.vehiclesNear(midLat, midLon, radius),
+    ddb.allActiveHazards(includeSim)
+  ]);
+
+  const inBox = (lat, lon) => lat >= s && lat <= n && lon >= w && lon <= e;
+  const p = CONFIG.fleetPositionPrecision;
+
+  return {
+    type: 'fleet',
+    ts: Date.now(),
+    // Rounded and stripped of any identifier: the control room sees traffic,
+    // never a vehicle it can follow.
+    vehicles: vehicles.filter(v => inBox(v.lat, v.lon)).map(v => ({
+      lat: Number(v.lat.toFixed(p)),
+      lon: Number(v.lon.toFixed(p)),
+      heading: v.heading == null ? null : Math.round(v.heading),
+      speed: Number(v.speed.toFixed(1))
+    })),
+    hazards: hazards.filter(h => inBox(h.lat, h.lon)).map(h => ({
+      hazardId: h.hazardId, kind: h.kind, lat: h.lat, lon: h.lon,
+      confidence: h.confidence, reports: h.reports,
+      expiresAt: (h.ttl || 0) * 1000
+    })),
+    counts: {
+      vehicles: vehicles.filter(v => inBox(v.lat, v.lon)).length,
+      hazards: hazards.filter(h => inBox(h.lat, h.lon)).length
+    }
+  };
 }

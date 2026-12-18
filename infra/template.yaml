@@ -278,8 +278,17 @@ Resources:
           Type: Schedule
           Properties:
             Schedule: rate(2 minutes)
+        Health:
+          Type: HttpApi
+          Properties: { Path: /health, Method: GET }
+        Config:
+          Type: HttpApi
+          Properties: { Path: /config, Method: GET }
 
 Outputs:
+  HttpUrl:
+    Description: REST surface, health and config
+    Value: !Sub https://${ServerlessHttpApi}.execute-api.${AWS::Region}.amazonaws.com
   WebSocketUrl:
     Description: Connect here
     Value: !Sub wss://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}

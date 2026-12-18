@@ -4,6 +4,7 @@ import { CONFIG } from './config.mjs';
 import * as geo from './geo.mjs';
 import * as store from './store.mjs';
 import * as ddb from './ddb.mjs';
+import { resolveLang, clipPath } from './i18n.mjs';
 
 const id = p => p + randomBytes(8).toString('hex');
 
@@ -61,6 +62,14 @@ export async function intake(report, reporter) {
       : (gpsConfirmed ? CONFIG.confidenceOnMergeConfirmed : CONFIG.confidenceOnMergeUnconfirmed);
     const updated = await ddb.addReport(match.cell, match.hazardId, delta);
     const hazard = { ...match, ...(updated || {}), confidence: Math.min(1, (updated?.confidence ?? match.confidence) ) };
+
+    // Merging must not smuggle an unconfirmed hazard past the alert floor: a
+    // manual report joining a held hazard still warns nobody until their
+    // combined confidence clears it.
+    if (hazard.confidence < CONFIG.confidenceAlertFloor) {
+      return { suppressed: true, reason: 'awaiting_confirmation', hazard, merged: true };
+    }
+
     const recipients = await findRecipients(hazard, reporter);
     return { hazard, recipients, merged: true };
   }
@@ -148,7 +157,8 @@ export function clipKeyFor(kind, manualKind, bucket) {
   return `hz_${family}_${bucket}`;
 }
 
-export function alertFrame(hazard, r) {
+export function alertFrame(hazard, r, lang) {
+  const L = resolveLang(lang);
   return {
     type: 'alert',
     alertId: id('al_'),
@@ -159,6 +169,10 @@ export function alertFrame(hazard, r) {
     distanceM: r.distanceM,
     distanceBucket: r.bucket,
     clipKey: clipKeyFor(hazard.kind, hazard.manualKind, r.bucket),
+    // Resolved for this listener's language: the frontend plays clipUrl and
+    // never has to work out which file to fetch.
+    lang: L,
+    clipUrl: clipPath(L, clipKeyFor(hazard.kind, hazard.manualKind, r.bucket)),
     bearingDeg: r.bearingDeg,
     confidence: Number((hazard.confidence ?? CONFIG.confidenceAlertFloor).toFixed(2)),
     reports: hazard.reports ?? 1,

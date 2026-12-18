@@ -55,6 +55,30 @@ export const CONFIG = {
   confidenceAlertFloor: 0.50, // below this a hazard is held, not broadcast
   duplicatePhoneWindowMs: 1500,
 
+  // Hazard clearing
+  passSamples: 5,             // vehicles through the point before we judge
+  passResumedKmh: 55,         // median speed through it that means 'clear'
+
+  // U-turn and roundabout suppression
+  uTurnDeltaDeg: 120,         // heading swing that means the vehicle turned round
+  turnVarianceDeg: 45,        // heading spread that means a curve or roundabout
+
+  // Rate limits: [limit, windowMs]
+  rateLimits: {
+    ping:   [2,  1000],
+    hazard: [6,  60000],
+    manual: [1,  30000],
+    ack:    [10, 60000],
+    subscribe: [1, 1000],
+    any:    [100, 10000]
+  },
+
+  // Control room
+  controlIntervalMsMin: 1000,
+  controlIntervalMsMax: 10000,
+  controlBboxMaxDeg: 1.0,
+  fleetPositionPrecision: 4,  // ~11 m, so the control room cannot track a vehicle
+
   // Delivery
   fanoutChunk: 100,
   retryAfterThrottleMs: 50,
@@ -92,6 +116,9 @@ export function clientConfig(fog) {
           confidenceGpsBonus, confidenceOnMergeConfirmed, confidenceOnMergeUnconfirmed,
           confidenceOnReaction, confidenceAlertFloor, duplicatePhoneWindowMs,
           fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
+          passSamples, passResumedKmh, uTurnDeltaDeg, turnVarianceDeg, rateLimits,
+          controlIntervalMsMin, controlIntervalMsMax, controlBboxMaxDeg,
+          fleetPositionPrecision,
           redisConnectTimeoutMs, redisKeepAliveMs, redisMaxRetriesPerRequest, ...pub } = c;
   return pub;
 }
