@@ -272,12 +272,6 @@ Resources:
               Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*
         - VPCAccessPolicy: {}
       Events:
-        # Keeps the container warm. A cold start costs 300-800 ms, far more
-        # than any network tuning can win back.
-        Warm:
-          Type: Schedule
-          Properties:
-            Schedule: rate(2 minutes)
         # Real visibility for every cell carrying traffic. Open-Meteo is free
         # and needs no API key, so there is no secret to manage. Ten minutes
         # matches how fast radiation fog actually moves.
@@ -301,6 +295,35 @@ Resources:
   #   aws logs put-retention-policy \
   #     --log-group-name /aws/lambda/dhundh-kavach-ws --retention-in-days 14
   # Without it logs accumulate for ever and are charged for storage.
+
+  # Keeping ONE container warm is not enough: under load Lambda starts more,
+  # and each new one pays a cold start of several hundred milliseconds. One
+  # rule with several targets fires that many concurrent invocations, so that
+  # many containers stay hot. Each warm call holds its container briefly so the
+  # siblings cannot all land on the same one.
+  #
+  # Deliberately not provisioned concurrency: this account is capped at 10
+  # concurrent executions in total, and reserving some would leave fewer for
+  # real traffic, making throttling worse rather than better.
+  WarmRule:
+    Type: AWS::Events::Rule
+    Properties:
+      ScheduleExpression: rate(2 minutes)
+      State: ENABLED
+      Targets:
+        - { Id: warm1, Arn: !GetAtt WsFunction.Arn, Input: '{"job":"warm","slot":1}' }
+        - { Id: warm2, Arn: !GetAtt WsFunction.Arn, Input: '{"job":"warm","slot":2}' }
+        - { Id: warm3, Arn: !GetAtt WsFunction.Arn, Input: '{"job":"warm","slot":3}' }
+        - { Id: warm4, Arn: !GetAtt WsFunction.Arn, Input: '{"job":"warm","slot":4}' }
+        - { Id: warm5, Arn: !GetAtt WsFunction.Arn, Input: '{"job":"warm","slot":5}' }
+
+  WarmPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WsFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt WarmRule.Arn
 
   # This account is capped at 10 concurrent executions, so throttling is the
   # first thing that will go wrong under load, and it is invisible from the

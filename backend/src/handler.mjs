@@ -32,7 +32,14 @@ export async function handler(event) {
   // never pays a cold start, which is worth more than any network tuning.
   if (event?.source === 'aws.events' || event?.job) {
     if (event.job === 'fog') return runFogSweep(event);
-    try { await store.redis().ping(); } catch {}
+    // Warm the container: open the Redis connection, and hold briefly so the
+    // sibling warm calls cannot all be served by this same container. Without
+    // the hold, five invocations reuse one container and the other four stay
+    // cold - which is the case that bites during a demo.
+    const t0 = Date.now();
+    try { await store.redis().ping(); } catch (e) { console.error('warm ping', e.message); }
+    const held = Date.now() - t0;
+    if (held < CONFIG.warmHoldMs) await new Promise(r => setTimeout(r, CONFIG.warmHoldMs - held));
     return ok();
   }
 
