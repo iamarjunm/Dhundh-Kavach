@@ -1,2 +1,0 @@
-{ "name": "dhundh-kavach-fn", "version": "1.0.0", "type": "module", "private": true,
-  "dependencies": { "ioredis": "^5.4.1" } }
