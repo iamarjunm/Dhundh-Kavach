@@ -2,6 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  AlertOctagon,
+  CheckCircle2,
+  Clock,
+  CloudFog,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Volume2,
+  Zap,
+} from "lucide-react";
+import {
   buildWsUrl,
   generateUuidV4,
   getClipCaption,
@@ -793,19 +805,81 @@ export function HighwaySimulator({
     return getClipCaption(activeBanner.clipKey, activeBanner.manualKind);
   }, [activeBanner]);
 
+  const visibilityPct = useMemo(() => {
+    const ratio =
+      (visibilityM - MIN_VISIBILITY_M) / (MAX_VISIBILITY_M - MIN_VISIBILITY_M);
+    return Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+  }, [visibilityM]);
+
+  const fogAccentClass =
+    visibilityM <= 40
+      ? "bg-rose-500"
+      : visibilityM <= 80
+        ? "bg-amber-500"
+        : "bg-emerald-500";
+
+  const bannerTheme = useMemo(() => {
+    if (!activeBanner) return null;
+    if (activeBanner.urgency === "critical") {
+      return {
+        container:
+          "border-rose-200/90 bg-rose-50/85 dark:border-rose-500/35 dark:bg-rose-950/40",
+        header: "text-rose-800 dark:text-rose-300",
+        chip:
+          "border-rose-200/80 bg-white/80 text-rose-800 dark:border-rose-500/30 dark:bg-slate-900/70 dark:text-rose-200",
+        icon: AlertOctagon,
+        iconColor: "text-rose-600 dark:text-rose-400",
+      };
+    }
+    if (activeBanner.urgency === "warning") {
+      return {
+        container:
+          "border-amber-200/90 bg-amber-50/85 dark:border-amber-500/35 dark:bg-amber-950/40",
+        header: "text-amber-900 dark:text-amber-300",
+        chip:
+          "border-amber-200/80 bg-white/80 text-amber-900 dark:border-amber-500/30 dark:bg-slate-900/70 dark:text-amber-200",
+        icon: ShieldAlert,
+        iconColor: "text-amber-600 dark:text-amber-400",
+      };
+    }
+    return {
+      container:
+        "border-emerald-200/90 bg-emerald-50/85 dark:border-emerald-500/35 dark:bg-emerald-950/40",
+      header: "text-emerald-800 dark:text-emerald-300",
+      chip:
+        "border-emerald-200/80 bg-white/80 text-emerald-800 dark:border-emerald-500/30 dark:bg-slate-900/70 dark:text-emerald-200",
+      icon: ShieldCheck,
+      iconColor: "text-emerald-600 dark:text-emerald-400",
+    };
+  }, [activeBanner]);
+
+  const BannerIcon = bannerTheme?.icon ?? ShieldAlert;
+
   return (
     <section
-      className={`flex flex-col gap-6 rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm ${className ?? ""}`}
+      className={`flex flex-col gap-6 rounded-2xl border border-slate-200/90 bg-white p-6 text-slate-900 shadow-sm ring-1 ring-slate-950/[0.03] transition-colors dark:border-slate-800/90 dark:bg-slate-900/95 dark:text-slate-100 dark:shadow-none dark:ring-white/[0.04] sm:p-7 ${className ?? ""}`}
     >
       {/* Clean Header with 3 Controls */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-xl font-extrabold tracking-tight text-slate-900">
-            5-Car Highway Simulator
-          </h2>
-          <p className="text-sm text-slate-600">
-            Yamuna Expressway convoy (c01–c05) streaming Protocol v1.1 telemetry
-            at 5 Hz.
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200/80 pb-5 dark:border-slate-800 sm:items-center">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+              5-Car Highway Simulator
+            </h2>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold tracking-wide text-slate-600 uppercase tabular-nums dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
+              <Activity
+                className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+              5 Hz Telemetry
+            </span>
+          </div>
+          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+            Yamuna Expressway convoy (
+            <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+              c01–c05
+            </span>
+            ) streaming Protocol v1.1 telemetry at 5 Hz.
           </p>
         </div>
 
@@ -813,72 +887,109 @@ export function HighwaySimulator({
           <button
             type="button"
             onClick={handleTriggerSuddenSpeedDrop}
-            className="rounded-xl bg-red-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-red-700 active:scale-[0.99]"
+            className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm ring-1 ring-rose-700/20 transition hover:bg-rose-700 active:scale-[0.98] dark:bg-rose-600 dark:ring-rose-400/25 dark:hover:bg-rose-500"
           >
-            Trigger Sudden Speed Drop (Car 1)
+            <Zap className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Trigger Sudden Speed Drop (Car 1)</span>
           </button>
 
           <button
             type="button"
             onClick={handleTriggerTestCrash}
-            className="rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-amber-700 active:scale-[0.99]"
+            className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm ring-1 ring-amber-600/20 transition hover:bg-amber-400 active:scale-[0.98] dark:bg-amber-500 dark:text-slate-950 dark:ring-amber-300/30 dark:hover:bg-amber-400"
           >
-            Trigger Test Crash (c01)
+            <AlertOctagon className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Trigger Test Crash (c01)</span>
           </button>
 
           <button
             type="button"
             onClick={handleReset}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-xs transition hover:border-slate-400/80 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white"
           >
-            Reset
+            <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Reset</span>
           </button>
         </div>
       </header>
 
       {/* Spacious Animated 5-Car Highway Strip */}
-      <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-5">
+      <div className="rounded-2xl border border-slate-200/90 bg-slate-50/80 p-5 transition-colors dark:border-slate-800 dark:bg-slate-950/55">
         {/* Strip Header with Inline Fog Visibility Slider */}
-        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-sm font-extrabold text-slate-900">
+            <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">
               Yamuna Expressway • c01–c05 Convoy
             </span>
             <span
-              className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold tabular-nums ${
                 waveState
-                  ? "border-sky-200 bg-sky-50 text-sky-900"
-                  : "border-slate-200 bg-white text-slate-600"
+                  ? "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/35 dark:bg-amber-950/50 dark:text-amber-200"
+                  : "border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
               }`}
             >
+              {waveState ? (
+                <Activity
+                  className="h-3.5 w-3.5 animate-pulse text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+              ) : (
+                <ShieldCheck
+                  className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+              )}
               {waveState
                 ? `V2V Wave Active (${waveState.reachedVids.length}/${vehicles.length})`
                 : "V2V Shield Standby"}
             </span>
             {displayedLatencyMs !== null && (
-              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-800">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-800 tabular-nums dark:border-emerald-500/30 dark:bg-emerald-950/45 dark:text-emerald-300">
+                <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 Backend decision time: {displayedLatencyMs} ms
               </span>
             )}
           </div>
 
-          <label className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5">
-            <span className="text-xs font-semibold text-slate-600">
+          <label className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2 shadow-xs transition-colors dark:border-slate-700 dark:bg-slate-900">
+            <CloudFog
+              className={`h-4 w-4 shrink-0 ${
+                visibilityM <= 40
+                  ? "text-rose-600 dark:text-rose-400"
+                  : visibilityM <= 80
+                    ? "text-amber-600 dark:text-amber-400"
+                    : "text-emerald-600 dark:text-emerald-400"
+              }`}
+              aria-hidden="true"
+            />
+            <span className="text-xs font-semibold whitespace-nowrap text-slate-700 dark:text-slate-300">
               Fog Visibility
             </span>
-            <input
-              type="range"
-              aria-label="Fog visibility in metres"
-              min={MIN_VISIBILITY_M}
-              max={MAX_VISIBILITY_M}
-              step={5}
-              value={visibilityM}
-              onChange={(e) => setVisibilityM(Number(e.target.value))}
-              className="h-1.5 w-28 cursor-pointer accent-blue-600 sm:w-36"
-            />
+            <div className="relative flex w-28 items-center sm:w-36">
+              <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-slate-200 dark:bg-slate-700">
+                <div
+                  className={`h-full rounded-full transition-[width,background-color] duration-150 ${fogAccentClass}`}
+                  style={{ width: `${visibilityPct}%` }}
+                />
+              </div>
+              <input
+                type="range"
+                aria-label="Fog visibility in metres"
+                min={MIN_VISIBILITY_M}
+                max={MAX_VISIBILITY_M}
+                step={5}
+                value={visibilityM}
+                onChange={(e) => setVisibilityM(Number(e.target.value))}
+                className={`relative z-10 w-full cursor-pointer bg-transparent ${styles.fogSlider}`}
+              />
+            </div>
             <span
-              className={`min-w-[44px] text-right font-mono text-xs font-bold ${
-                visibilityM <= 40 ? "text-rose-700" : "text-slate-900"
+              className={`min-w-[44px] text-right font-mono text-xs font-bold tabular-nums ${
+                visibilityM <= 40
+                  ? "text-rose-700 dark:text-rose-400"
+                  : visibilityM <= 80
+                    ? "text-amber-700 dark:text-amber-400"
+                    : "text-emerald-700 dark:text-emerald-400"
               }`}
             >
               {visibilityM}m
@@ -887,7 +998,11 @@ export function HighwaySimulator({
         </div>
 
         {/* Road Surface */}
-        <div className="relative h-64 overflow-hidden rounded-xl border border-slate-300 bg-gradient-to-b from-slate-800 via-slate-700 to-slate-800">
+        <div className="relative h-64 overflow-hidden rounded-xl border border-slate-300 bg-gradient-to-b from-slate-800 via-slate-700 to-slate-800 shadow-inner dark:border-slate-700">
+          {/* Subtle Shoulder Lines */}
+          <div className="pointer-events-none absolute inset-x-0 top-2 h-px bg-white/20" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-2 h-px bg-white/20" />
+
           {/* Lane Dividers */}
           <div
             className="pointer-events-none absolute inset-x-0 top-1/3 h-0.5"
@@ -904,13 +1019,13 @@ export function HighwaySimulator({
             }}
           />
 
-          <span className="pointer-events-none absolute top-2.5 left-3 z-[2] text-[10px] font-bold tracking-wider text-slate-300/70 uppercase">
+          <span className="pointer-events-none absolute top-3 left-3 z-[2] text-[10px] font-bold tracking-[0.08em] text-slate-300/75 uppercase">
             Lane 1
           </span>
-          <span className="pointer-events-none absolute top-[41%] left-3 z-[2] text-[10px] font-bold tracking-wider text-slate-300/70 uppercase">
+          <span className="pointer-events-none absolute top-[41%] left-3 z-[2] text-[10px] font-bold tracking-[0.08em] text-slate-300/75 uppercase">
             Lane 2
           </span>
-          <span className="pointer-events-none absolute bottom-2.5 left-3 z-[2] text-[10px] font-bold tracking-wider text-slate-300/70 uppercase">
+          <span className="pointer-events-none absolute bottom-3 left-3 z-[2] text-[10px] font-bold tracking-[0.08em] text-slate-300/75 uppercase">
             Lane 3
           </span>
 
@@ -934,14 +1049,14 @@ export function HighwaySimulator({
               className="pointer-events-none absolute inset-0 z-[5]"
             >
               <div
-                className={`absolute h-36 w-36 rounded-full border-2 border-sky-400/90 bg-sky-400/10 shadow-[0_0_24px_rgba(56,189,248,0.45)] ${styles.radarWave}`}
+                className={`absolute h-36 w-36 rounded-full border-2 border-emerald-400/90 bg-emerald-400/10 shadow-[0_0_24px_rgba(16,185,129,0.45)] ${styles.radarWave}`}
                 style={{
                   left: `${waveOriginLeftPct}%`,
                   top: `${waveOriginTopPct}%`,
                 }}
               />
               <div
-                className={`absolute h-36 w-36 rounded-full border-2 border-amber-400/80 ${styles.radarWaveDelayed}`}
+                className={`absolute h-36 w-36 rounded-full border-2 border-amber-400/85 ${styles.radarWaveDelayed}`}
                 style={{
                   left: `${waveOriginLeftPct}%`,
                   top: `${waveOriginTopPct}%`,
@@ -973,7 +1088,7 @@ export function HighwaySimulator({
                 ? "border-rose-400/50 bg-rose-950/90 text-rose-100"
                 : vehicle.status === "ALERTED"
                   ? "border-amber-400/50 bg-amber-950/90 text-amber-100"
-                  : "border-slate-600/80 bg-slate-900/90 text-slate-100";
+                  : "border-slate-600/80 bg-slate-950/90 text-slate-100";
 
             return (
               <div
@@ -983,10 +1098,10 @@ export function HighwaySimulator({
                 title={`${vehicle.label} (${vehicle.vid}) • ${msToKmh(vehicle.speedMs)} km/h`}
               >
                 <span
-                  className={`rounded border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap shadow-xs ${
+                  className={`rounded border px-2 py-0.5 text-[10px] font-bold tracking-wide whitespace-nowrap shadow-xs ${
                     isWaveReached
-                      ? "border-amber-400/80 bg-slate-900/95 text-amber-200"
-                      : "border-slate-600/80 bg-slate-900/90 text-white"
+                      ? "border-amber-400/80 bg-slate-950/95 text-amber-200"
+                      : "border-slate-600/80 bg-slate-950/90 text-white"
                   }`}
                 >
                   {vehicle.shortLabel}
@@ -997,7 +1112,7 @@ export function HighwaySimulator({
                 >
                   {(vehicle.v2vShieldActive || isWaveReached) && (
                     <span
-                      className={`pointer-events-none absolute -inset-2.5 rounded-full border-2 border-sky-400/85 ${styles.v2vRing}`}
+                      className={`pointer-events-none absolute -inset-2.5 rounded-full border-2 border-emerald-400/90 ${styles.v2vRing}`}
                     />
                   )}
 
@@ -1033,7 +1148,7 @@ export function HighwaySimulator({
                 </div>
 
                 <span
-                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap ${statusBadgeClass}`}
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap tabular-nums ${statusBadgeClass}`}
                 >
                   {msToKmh(vehicle.speedMs)} km/h • {vehicle.status}
                 </span>
@@ -1043,7 +1158,7 @@ export function HighwaySimulator({
         </div>
 
         {/* Distance Axis */}
-        <div className="mt-2 flex justify-between px-1 font-mono text-[11px] text-slate-500">
+        <div className="mt-2.5 flex justify-between px-1 font-mono text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
           <span>0m</span>
           <span>80m</span>
           <span>160m</span>
@@ -1053,17 +1168,31 @@ export function HighwaySimulator({
       </div>
 
       {/* Calm Hindi + English Banner via getClipCaption */}
-      {activeBanner && activeCaption && (
+      {activeBanner && activeCaption && bannerTheme && (
         <div
-          className="flex flex-col gap-1.5 rounded-xl border border-rose-200 bg-rose-50/80 px-5 py-4 text-slate-900"
+          className={`flex flex-col gap-1.5 rounded-xl border px-5 py-4 text-slate-900 transition-colors dark:text-slate-100 ${bannerTheme.container}`}
           role="status"
           aria-live="polite"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-rose-800">
-            <span>
-              Active Alert • {activeBanner.clipKey} ({activeBanner.urgency})
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 text-xs font-semibold ${bannerTheme.header}`}
+          >
+            <span className="inline-flex items-center gap-2">
+              <BannerIcon
+                className={`h-4 w-4 shrink-0 ${bannerTheme.iconColor}`}
+                aria-hidden="true"
+              />
+              <Volume2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                Active Alert •{" "}
+                <span className="font-mono">{activeBanner.clipKey}</span> (
+                {activeBanner.urgency})
+              </span>
             </span>
-            <span className="font-mono text-[11px] font-semibold text-rose-700">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${bannerTheme.chip}`}
+            >
+              <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
               {activeBanner.sourceVid} • {activeBanner.distanceM}m •{" "}
               {displayedLatencyMs !== null
                 ? `Backend decision time: ${displayedLatencyMs} ms`
@@ -1072,54 +1201,73 @@ export function HighwaySimulator({
                   : "Offline preview"}
             </span>
           </div>
-          <p className="text-base font-bold text-slate-900">
+          <p className="text-base font-bold leading-snug text-slate-900 dark:text-slate-50">
             {activeCaption.hi}
           </p>
-          <p className="text-sm text-slate-700">{activeCaption.en}</p>
+          <p className="text-sm text-slate-700 dark:text-slate-300">
+            {activeCaption.en}
+          </p>
         </div>
       )}
 
       {/* Slim 5-Item Recent Events Feed */}
-      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200/90 bg-slate-50/80 p-4 transition-colors dark:border-slate-800 dark:bg-slate-950/55">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold tracking-wider text-slate-500 uppercase">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold tracking-[0.08em] text-slate-500 uppercase dark:text-slate-400">
+            <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             Recent Events
           </span>
-          <span className="font-mono text-[11px] text-slate-400">
+          <span className="font-mono text-[11px] font-medium text-slate-400 tabular-nums dark:text-slate-500">
             Latest {recentEvents.length} of 5
           </span>
         </div>
 
         {recentEvents.length === 0 ? (
-          <p className="text-xs text-slate-500">
-            No events yet. Trigger a speed drop or test crash on c01 to start.
-          </p>
+          <div className="flex items-center gap-2.5 rounded-lg border border-dashed border-slate-200 bg-white/70 px-3.5 py-3 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
+            <CheckCircle2
+              className="h-4 w-4 shrink-0 text-emerald-500/80"
+              aria-hidden="true"
+            />
+            <span>
+              No events yet. Trigger a speed drop or test crash on{" "}
+              <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                c01
+              </span>{" "}
+              to start.
+            </span>
+          </div>
         ) : (
-          <ul className="flex flex-col divide-y divide-slate-200/80 rounded-lg border border-slate-200 bg-white">
+          <ul className="flex flex-col divide-y divide-slate-200/80 rounded-xl border border-slate-200/90 bg-white dark:divide-slate-800/80 dark:border-slate-800 dark:bg-slate-900/90">
             {recentEvents.map((entry) => {
               const badgeStyle =
                 entry.urgency === "critical"
-                  ? "bg-rose-50 text-rose-800 border-rose-200"
+                  ? "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/55 dark:text-rose-300"
                   : entry.urgency === "warning"
-                    ? "bg-amber-50 text-amber-800 border-amber-200"
-                    : "bg-slate-100 text-slate-700 border-slate-200";
+                    ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/55 dark:text-amber-300"
+                    : entry.title.toLowerCase() === "connected"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      : "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300";
 
               return (
                 <li
                   key={entry.id}
-                  className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs"
+                  className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span
-                      className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold uppercase ${badgeStyle}`}
+                      className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase ${badgeStyle}`}
                     >
                       {entry.title}
                     </span>
-                    <span className="truncate font-medium text-slate-800">
+                    <span className="truncate font-medium text-slate-800 dark:text-slate-200">
                       {entry.summary}
                     </span>
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] text-slate-500">
+                  <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+                    <Clock
+                      className="h-3 w-3 shrink-0 opacity-70"
+                      aria-hidden="true"
+                    />
                     {new Date(entry.timestamp).toLocaleTimeString()}
                   </span>
                 </li>

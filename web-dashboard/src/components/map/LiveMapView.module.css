@@ -27,6 +27,36 @@
   backdrop-filter: blur(0.5px);
 }
 
+:global(.dark) .fogAtmosphere {
+  background:
+    radial-gradient(
+      ellipse 70% 38% at 52% 48%,
+      rgba(148, 163, 184, 0.16) 0%,
+      rgba(100, 116, 139, 0.08) 48%,
+      transparent 80%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(30, 41, 59, 0.18) 0%,
+      rgba(51, 65, 85, 0.22) 50%,
+      rgba(15, 23, 42, 0.16) 100%
+    );
+}
+
+:global(.dark) .mapCanvasHost :global(.maplibregl-ctrl-group) {
+  background: rgba(16, 22, 34, 0.94);
+  border: 1px solid #1e293b;
+  box-shadow: 0 4px 12px rgba(2, 6, 23, 0.45);
+}
+
+:global(.dark) .mapCanvasHost :global(.maplibregl-ctrl-group button + button) {
+  border-top: 1px solid #1e293b;
+}
+
+:global(.dark) .mapCanvasHost :global(.maplibregl-ctrl-icon) {
+  filter: invert(0.9) hue-rotate(180deg);
+}
+
 .customScroll::-webkit-scrollbar {
   width: 6px;
 }
@@ -42,6 +72,18 @@
 
 .customScroll::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
+}
+
+:global(.dark) .customScroll::-webkit-scrollbar-track {
+  background: #0b111d;
+}
+
+:global(.dark) .customScroll::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+
+:global(.dark) .customScroll::-webkit-scrollbar-thumb:hover {
+  background: #475569;
 }
 
 /* MapLibre DOM Anonymous Vehicle Marker Styles */
@@ -82,6 +124,11 @@
   box-shadow: 0 0 10px rgba(2, 132, 199, 0.4);
 }
 
+:global(.dark) .dkSelectedRing {
+  border-color: #38bdf8;
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
+}
+
 .dkArrowDisc {
   position: relative;
   z-index: 2;
@@ -96,8 +143,18 @@
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.25);
 }
 
+:global(.dark) .dkArrowDisc {
+  background: #0d9488;
+  border-color: #0b111d;
+  box-shadow: 0 2px 8px rgba(2, 6, 23, 0.55);
+}
+
 .dkArrowDiscUnknownHeading {
   background: #334155;
+}
+
+:global(.dark) .dkArrowDiscUnknownHeading {
+  background: #475569;
 }
 
 .dkSpeedBadge {
@@ -115,6 +172,13 @@
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
 }
 
+:global(.dark) .dkSpeedBadge {
+  color: #f1f5f9;
+  background: rgba(16, 22, 34, 0.94);
+  border-color: #334155;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.45);
+}
+
 .dkIndexTag {
   margin-top: 1px;
   padding: 0 5px;
@@ -128,6 +192,13 @@
   border: 1px solid #e2e8f0;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
   white-space: nowrap;
+}
+
+:global(.dark) .dkIndexTag {
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, 0.92);
+  border-color: #1e293b;
+  box-shadow: 0 1px 4px rgba(2, 6, 23, 0.4);
 }
 
 /* MapLibre DOM Pulsing Hazard Marker Styles */
@@ -177,6 +248,11 @@
   box-shadow: 0 0 10px rgba(15, 23, 42, 0.35);
 }
 
+:global(.dark) .dkHazardSelectedRing {
+  border-color: #f8fafc;
+  box-shadow: 0 0 12px rgba(248, 250, 252, 0.4);
+}
+
 .dkHazardDisc {
   position: relative;
   z-index: 2;
@@ -193,6 +269,11 @@
   box-shadow: 0 3px 8px rgba(15, 23, 42, 0.28);
 }
 
+:global(.dark) .dkHazardDisc {
+  border-color: #0b111d;
+  box-shadow: 0 3px 10px rgba(2, 6, 23, 0.55);
+}
+
 .dkHazardLabel {
   margin-top: 2px;
   padding: 1px 6px;
@@ -205,6 +286,13 @@
   border: 1px solid #cbd5e1;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.14);
   white-space: nowrap;
+}
+
+:global(.dark) .dkHazardLabel {
+  color: #f1f5f9;
+  background: rgba(16, 22, 34, 0.94);
+  border-color: #334155;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.45);
 }
 
 .dkMilestoneMarker {
@@ -224,12 +312,23 @@
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
 }
 
+:global(.dark) .dkMilestoneMarker {
+  background: rgba(16, 22, 34, 0.92);
+  border-color: #334155;
+  color: #e2e8f0;
+  box-shadow: 0 2px 6px rgba(2, 6, 23, 0.45);
+}
+
 .dkMilestoneDot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: #0284c7;
   flex-shrink: 0;
+}
+
+:global(.dark) .dkMilestoneDot {
+  background: #38bdf8;
 }
 
 @keyframes dkPulse {

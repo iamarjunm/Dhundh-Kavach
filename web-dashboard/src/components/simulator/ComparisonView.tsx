@@ -2,6 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  AlertOctagon,
+  CheckCircle2,
+  Clock,
+  CloudFog,
+  Play,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  Volume2,
+} from "lucide-react";
+import {
   buildWsUrl,
   generateUuidV4,
   getClipCaption,
@@ -845,19 +857,62 @@ export function ComparisonView({
     return getClipCaption(activeCue.clipKey, activeCue.manualKind);
   }, [activeCue]);
 
+  const phaseBadge =
+    phase === "RUNNING"
+      ? {
+          label: `Live • ${simTimeS.toFixed(1)}s`,
+          className:
+            "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-950/50 dark:text-amber-300",
+          dotClass: "bg-amber-500 animate-pulse",
+        }
+      : phase === "COMPLETED"
+        ? {
+            label: `Complete • ${simTimeS.toFixed(1)}s`,
+            className:
+              "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-950/50 dark:text-emerald-300",
+            dotClass: "bg-emerald-500",
+          }
+        : {
+            label: "Ready • 90 km/h",
+            className:
+              "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300",
+            dotClass: "bg-slate-400 dark:bg-slate-500",
+          };
+
   return (
     <section
-      className={`flex flex-col gap-6 rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-sm ${className ?? ""}`}
+      className={`flex flex-col gap-6 rounded-2xl border border-slate-200/90 bg-white p-6 text-slate-900 shadow-sm ring-1 ring-slate-950/[0.03] transition-colors dark:border-slate-800/90 dark:bg-slate-900/95 dark:text-slate-100 dark:shadow-none dark:ring-white/[0.04] sm:p-7 ${className ?? ""}`}
     >
       {/* Clean Header */}
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-xl font-extrabold tracking-tight text-slate-900">
-            Without vs. With Dhundh Kavach
-          </h2>
-          <p className="text-sm text-slate-600">
-            Side-by-side 5-car convoy at 90 km/h on Yamuna Expressway when c01
-            slows abruptly in {visibilityM}m dense fog.
+      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200/80 pb-5 dark:border-slate-800 sm:items-center">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+              Without vs. With Dhundh Kavach
+            </h2>
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tracking-wide uppercase tabular-nums ${phaseBadge.className}`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${phaseBadge.dotClass}`}
+              />
+              {phaseBadge.label}
+            </span>
+          </div>
+          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+            Side-by-side 5-car convoy at{" "}
+            <span className="font-semibold text-slate-800 tabular-nums dark:text-slate-200">
+              90 km/h
+            </span>{" "}
+            on Yamuna Expressway when{" "}
+            <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+              c01
+            </span>{" "}
+            slows abruptly in{" "}
+            <span className="font-semibold text-slate-800 tabular-nums dark:text-slate-200">
+              {visibilityM}m
+            </span>{" "}
+            dense fog.
           </p>
         </div>
 
@@ -865,48 +920,65 @@ export function ComparisonView({
           <button
             type="button"
             onClick={startComparison}
-            className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs transition hover:bg-emerald-700 active:scale-[0.99]"
+            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm ring-1 ring-emerald-700/20 transition hover:bg-emerald-700 active:scale-[0.98] dark:bg-emerald-500 dark:text-slate-950 dark:ring-emerald-400/30 dark:hover:bg-emerald-400"
           >
-            Run Synchronized Demo
+            <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+            <span>Run Synchronized Demo</span>
           </button>
 
           <button
             type="button"
             onClick={resetComparison}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-xs transition hover:border-slate-400/80 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white"
           >
-            Reset
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+            <span>Reset</span>
           </button>
         </div>
       </header>
 
       {/* 2 Spacious Headline KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50/70 px-5 py-4">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-bold tracking-wider text-emerald-700 uppercase">
-              Collisions Prevented
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-200/80 bg-emerald-50/75 px-5 py-4 transition-colors dark:border-emerald-500/25 dark:bg-emerald-950/35">
+          <div className="flex items-center gap-3.5">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700 ring-1 ring-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-400/20">
+              <ShieldCheck className="h-5 w-5" aria-hidden="true" />
             </span>
-            <span className="text-xs text-emerald-800/80">
-              Chain-reaction impacts avoided
-            </span>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[11px] font-bold tracking-[0.08em] text-emerald-800 uppercase dark:text-emerald-300">
+                Collisions Prevented
+              </span>
+              <span className="text-xs text-emerald-700/85 dark:text-emerald-200/70">
+                Chain-reaction impacts avoided
+              </span>
+            </div>
           </div>
-          <span className="font-mono text-3xl font-black text-emerald-900">
+          <span className="font-mono text-3xl font-extrabold tracking-tight text-emerald-950 tabular-nums dark:text-emerald-50">
             {collisionsPrevented}
           </span>
         </div>
 
-        <div className="flex items-center justify-between gap-4 rounded-xl border border-blue-200 bg-blue-50/70 px-5 py-4">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-bold tracking-wider text-blue-700 uppercase">
-              Stopping Distance Saved
+        <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-200/90 bg-slate-50/90 px-5 py-4 transition-colors dark:border-slate-700/80 dark:bg-slate-800/50">
+          <div className="flex items-center gap-3.5">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-emerald-700 shadow-xs ring-1 ring-slate-200/90 dark:bg-slate-900 dark:text-emerald-400 dark:shadow-none dark:ring-slate-700">
+              <Activity className="h-5 w-5" aria-hidden="true" />
             </span>
-            <span className="text-xs text-blue-800/80">
-              Avg early margin per vehicle
-            </span>
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[11px] font-bold tracking-[0.08em] text-slate-700 uppercase dark:text-slate-300">
+                Stopping Distance Saved
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Avg early margin per vehicle
+              </span>
+            </div>
           </div>
-          <span className="font-mono text-3xl font-black text-blue-900">
-            {stoppingDistanceSavedM > 0 ? `${stoppingDistanceSavedM} m` : "0.0 m"}
+          <span className="font-mono text-3xl font-extrabold tracking-tight text-slate-900 tabular-nums dark:text-slate-50">
+            {stoppingDistanceSavedM > 0
+              ? `${stoppingDistanceSavedM.toFixed(1)}`
+              : "0.0"}
+            <span className="ml-1 text-base font-semibold text-slate-500 dark:text-slate-400">
+              m
+            </span>
           </span>
         </div>
       </div>
@@ -914,17 +986,27 @@ export function ComparisonView({
       {/* 2 Side-by-Side 2D Highway Panels */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* LEFT PANEL: Without Dhundh Kavach (run_no_app_01) */}
-        <article className="flex flex-col gap-3.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-5">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-extrabold text-slate-900">
-              Without Dhundh Kavach
-            </h3>
-            <span className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-rose-800">
+        <article className="flex flex-col gap-3.5 rounded-2xl border border-slate-200/90 bg-slate-50/80 p-5 transition-colors dark:border-slate-800 dark:bg-slate-950/55">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlert
+                className="h-4.5 w-4.5 shrink-0 text-rose-600 dark:text-rose-400"
+                aria-hidden="true"
+              />
+              <h3 className="text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-slate-100">
+                Without Dhundh Kavach
+              </h3>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800 tabular-nums dark:border-rose-500/30 dark:bg-rose-950/50 dark:text-rose-300">
+              <CloudFog className="h-3.5 w-3.5" aria-hidden="true" />
               {visibilityM}m Visibility
             </span>
           </div>
 
-          <div className="relative h-36 overflow-hidden rounded-xl border border-slate-300 bg-gradient-to-b from-slate-800 via-slate-700 to-slate-800">
+          <div className="relative h-36 overflow-hidden rounded-xl border border-slate-300 bg-gradient-to-b from-slate-800 via-slate-700 to-slate-800 shadow-inner dark:border-slate-700">
+            {/* Subtle Shoulder Lines */}
+            <div className="pointer-events-none absolute inset-x-0 top-2 h-px bg-white/20" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-2 h-px bg-white/20" />
             <div
               className="pointer-events-none absolute inset-x-0 top-1/2 h-0.5"
               style={{
@@ -964,7 +1046,7 @@ export function ComparisonView({
                   className="absolute top-[52%] z-[5] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-0.5"
                   style={{ left: `${leftPct}%` }}
                 >
-                  <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-bold text-white shadow-xs">
+                  <span className="rounded bg-slate-950/90 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-white shadow-xs">
                     {car.vid}
                   </span>
                   <div
@@ -992,11 +1074,11 @@ export function ComparisonView({
                     </div>
                     <div className="ml-2 h-3 w-2.5 rounded-sm bg-slate-950/80" />
                   </div>
-                  <span className="rounded bg-slate-900/90 px-1 font-mono text-[9px] text-slate-100">
+                  <span className="rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-100 tabular-nums">
                     {msToKmh(car.speedMs)} km/h
                   </span>
                   {car.status === "COLLIDED" && (
-                    <span className="rounded bg-red-600 px-1 text-[8px] font-black text-white">
+                    <span className="rounded bg-rose-600 px-1.5 py-px text-[8px] font-black tracking-wider text-white shadow-xs">
                       IMPACT
                     </span>
                   )}
@@ -1006,24 +1088,46 @@ export function ComparisonView({
           </div>
 
           {/* Crisp 1-line summary bar */}
-          <div className="flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 font-mono text-xs font-bold text-rose-900">
-            Collisions: {lanes.baseline.metrics.collisions} • Min Gap:{" "}
-            {lanes.baseline.metrics.minGapM}m
+          <div className="flex flex-wrap items-center justify-center gap-2.5 rounded-xl border border-rose-200/90 bg-rose-50/90 px-4 py-2.5 font-mono text-xs font-semibold text-rose-900 tabular-nums dark:border-rose-500/30 dark:bg-rose-950/40 dark:text-rose-200">
+            {lanes.baseline.metrics.collisions > 0 ? (
+              <AlertOctagon
+                className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400"
+                aria-hidden="true"
+              />
+            ) : (
+              <ShieldAlert
+                className="h-4 w-4 shrink-0 text-rose-500 dark:text-rose-400"
+                aria-hidden="true"
+              />
+            )}
+            <span>Collisions: {lanes.baseline.metrics.collisions}</span>
+            <span className="text-rose-300 dark:text-rose-700">•</span>
+            <span>Min Gap: {lanes.baseline.metrics.minGapM}m</span>
           </div>
         </article>
 
         {/* RIGHT PANEL: With Dhundh Kavach (run_with_app_01) */}
-        <article className="flex flex-col gap-3.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-5">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-base font-extrabold text-slate-900">
-              With Dhundh Kavach
-            </h3>
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
+        <article className="flex flex-col gap-3.5 rounded-2xl border border-emerald-200/80 bg-slate-50/80 p-5 transition-colors dark:border-emerald-500/25 dark:bg-slate-950/55">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldCheck
+                className="h-4.5 w-4.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+              <h3 className="text-sm font-bold tracking-tight text-slate-900 sm:text-base dark:text-slate-100">
+                With Dhundh Kavach
+              </h3>
+            </div>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-800 tabular-nums dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-300">
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               1000m V2V Shield
             </span>
           </div>
 
-          <div className="relative h-36 overflow-hidden rounded-xl border border-slate-300 bg-gradient-to-b from-slate-800 via-slate-700 to-slate-800">
+          <div className="relative h-36 overflow-hidden rounded-xl border border-slate-300 bg-gradient-to-b from-slate-800 via-slate-700 to-slate-800 shadow-inner dark:border-slate-700">
+            {/* Subtle Shoulder Lines */}
+            <div className="pointer-events-none absolute inset-x-0 top-2 h-px bg-white/20" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-2 h-px bg-white/20" />
             <div
               className="pointer-events-none absolute inset-x-0 top-1/2 h-0.5"
               style={{
@@ -1048,9 +1152,9 @@ export function ComparisonView({
 
               const bodyTone =
                 car.status === "ALERTED"
-                  ? "bg-gradient-to-r from-amber-700 to-amber-400 border border-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.7)]"
+                  ? "bg-gradient-to-r from-amber-700 to-amber-400 border border-amber-200 shadow-[0_0_12px_rgba(245,158,11,0.75)]"
                   : car.status === "BRAKING"
-                    ? "bg-gradient-to-r from-emerald-800 to-sky-500 border border-sky-200 shadow-[0_0_12px_rgba(56,189,248,0.6)]"
+                    ? "bg-gradient-to-r from-emerald-800 to-emerald-400 border border-emerald-200 shadow-[0_0_12px_rgba(16,185,129,0.65)]"
                     : car.status === "STOPPED"
                       ? "bg-gradient-to-r from-emerald-900 to-emerald-600 border border-emerald-300"
                       : index === 0
@@ -1063,7 +1167,7 @@ export function ComparisonView({
                   className="absolute top-[52%] z-[5] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-0.5"
                   style={{ left: `${leftPct}%` }}
                 >
-                  <span className="rounded bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200 shadow-xs">
+                  <span className="rounded bg-slate-950/90 px-1.5 py-0.5 text-[9px] font-bold tracking-wide text-emerald-200 shadow-xs">
                     {car.vid}
                   </span>
                   <div
@@ -1072,7 +1176,7 @@ export function ComparisonView({
                     {(car.status === "ALERTED" ||
                       (index === 0 && activeCue !== null)) && (
                       <span
-                        className={`pointer-events-none absolute -inset-2 rounded-full border-2 border-sky-400/85 ${styles.v2vRing}`}
+                        className={`pointer-events-none absolute -inset-2 rounded-full border-2 border-emerald-400/90 ${styles.v2vRing}`}
                       />
                     )}
                     <div className="absolute top-0.5 bottom-0.5 -left-1 flex w-1 flex-col justify-between">
@@ -1097,7 +1201,7 @@ export function ComparisonView({
                     </div>
                     <div className="ml-2 h-3 w-2.5 rounded-sm bg-slate-950/80" />
                   </div>
-                  <span className="rounded bg-slate-900/90 px-1 font-mono text-[9px] text-slate-100">
+                  <span className="rounded bg-slate-950/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-slate-100 tabular-nums">
                     {msToKmh(car.speedMs)} km/h
                   </span>
                 </div>
@@ -1106,9 +1210,21 @@ export function ComparisonView({
           </div>
 
           {/* Crisp 1-line summary bar */}
-          <div className="flex items-center justify-center rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 font-mono text-xs font-bold text-emerald-900">
-            Collisions: {lanes.kavach.metrics.collisions} • Safe Gap:{" "}
-            {lanes.kavach.metrics.minGapM}m
+          <div className="flex flex-wrap items-center justify-center gap-2.5 rounded-xl border border-emerald-200/90 bg-emerald-50/90 px-4 py-2.5 font-mono text-xs font-semibold text-emerald-900 tabular-nums dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-200">
+            {lanes.kavach.metrics.collisions === 0 ? (
+              <CheckCircle2
+                className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                aria-hidden="true"
+              />
+            ) : (
+              <AlertOctagon
+                className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400"
+                aria-hidden="true"
+              />
+            )}
+            <span>Collisions: {lanes.kavach.metrics.collisions}</span>
+            <span className="text-emerald-300 dark:text-emerald-700">•</span>
+            <span>Safe Gap: {lanes.kavach.metrics.minGapM}m</span>
           </div>
         </article>
       </div>
@@ -1118,15 +1234,24 @@ export function ComparisonView({
         activeCue &&
         activeCaption && (
           <div
-            className="flex flex-col gap-1 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-slate-900"
+            className="flex flex-col gap-1.5 rounded-xl border border-emerald-200/90 bg-emerald-50/75 px-5 py-4 text-slate-900 transition-colors dark:border-emerald-500/30 dark:bg-emerald-950/35 dark:text-slate-100"
             role="status"
             aria-live="polite"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-emerald-800">
-              <span>
-                Voice Cue • {activeCue.clipKey} ({activeCue.urgency})
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+              <span className="inline-flex items-center gap-2">
+                <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  Voice Cue •{" "}
+                  <span className="font-mono">{activeCue.clipKey}</span> (
+                  {activeCue.urgency})
+                </span>
               </span>
-              <span className="font-mono text-[11px] font-semibold text-slate-600">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200/80 bg-white/80 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-slate-700 tabular-nums dark:border-emerald-500/25 dark:bg-slate-900/70 dark:text-slate-300">
+                <Clock
+                  className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
                 {displayedLatencyMs !== null
                   ? `Backend decision time: ${displayedLatencyMs} ms`
                   : activeCue.fromBackend
@@ -1134,10 +1259,12 @@ export function ComparisonView({
                     : "Offline preview mode"}
               </span>
             </div>
-            <p className="text-sm font-bold text-slate-900">
+            <p className="text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-50">
               {activeCaption.hi}
             </p>
-            <p className="text-xs text-slate-600">{activeCaption.en}</p>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              {activeCaption.en}
+            </p>
           </div>
         )}
     </section>

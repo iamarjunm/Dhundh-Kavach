@@ -1,74 +1,38 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Easing,
   Platform,
   Pressable,
-  SafeAreaView,
   ScrollView,
-  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import { StatusBar } from "expo-status-bar";
+import { Ionicons } from "@expo/vector-icons";
+import * as Haptics from "expo-haptics";
+import { LinearGradient } from "expo-linear-gradient";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  MANUAL_KIND_LABELS,
   type AlertFrame,
   type AlertUrgency,
-  type DriverLanguage,
   type ManualKind,
   getClipCaption,
   msToKmh,
 } from "@dhundh-kavach/shared";
-import { WSS_URL } from "../config/env";
+import { SettingsModal } from "../components/SettingsModal";
+import { usePreferences } from "../context/PreferencesContext";
+import type { TranslationStrings } from "../i18n/translations";
 import {
   type AudioAlertServiceState,
   audioAlertService,
-  resolveClipAsset,
 } from "../services/audioAlertService";
 import {
   type BackgroundLocationState,
   backgroundLocationService,
 } from "../services/backgroundLocationService";
 import type { ConnectionState } from "../services/wsClient";
-
-const MANUAL_REPORT_TILES: ReadonlyArray<{
-  kind: ManualKind;
-  shortLabel: string;
-  accentColor: string;
-  bgColor: string;
-  borderColor: string;
-}> = [
-  {
-    kind: "accident",
-    shortLabel: "Accident",
-    accentColor: "#FCA5A5",
-    bgColor: "rgba(220, 38, 38, 0.14)",
-    borderColor: "rgba(239, 68, 68, 0.35)",
-  },
-  {
-    kind: "stopped",
-    shortLabel: "Stopped",
-    accentColor: "#FDBA74",
-    bgColor: "rgba(234, 88, 12, 0.14)",
-    borderColor: "rgba(249, 115, 22, 0.35)",
-  },
-  {
-    kind: "object",
-    shortLabel: "Object",
-    accentColor: "#FDE047",
-    bgColor: "rgba(202, 138, 4, 0.14)",
-    borderColor: "rgba(234, 179, 8, 0.35)",
-  },
-  {
-    kind: "fog",
-    shortLabel: "Thick Fog",
-    accentColor: "#BAE6FD",
-    bgColor: "rgba(14, 165, 233, 0.14)",
-    borderColor: "rgba(56, 189, 248, 0.35)",
-  },
-];
+import type { AppTheme } from "../theme/theme";
 
 const URGENCY_RANK: Record<AlertUrgency, number> = {
   advisory: 1,
@@ -76,92 +40,110 @@ const URGENCY_RANK: Record<AlertUrgency, number> = {
   critical: 3,
 };
 
-function getConnectionDisplay(
-  state: ConnectionState,
-  reconnectAttempt: number,
-  closeCode: number | null
-): { label: string; color: string; pillBg: string; pillBorder: string } {
-  if (state === "CONNECTED") {
-    return {
-      label: "Connected",
-      color: "#22C55E",
-      pillBg: "rgba(22, 163, 74, 0.14)",
-      pillBorder: "rgba(34, 197, 94, 0.35)",
-    };
+type IoniconName = React.ComponentProps<typeof Ionicons>["name"];
+
+function triggerLightHaptic(): void {
+  try {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  } catch {
+    // Ignore on unsupported web/runtime environments
   }
-  if (state === "CONNECTING" || state === "RECONNECTING") {
-    const suffix = reconnectAttempt > 0 ? ` (${reconnectAttempt})` : "";
-    return {
-      label: `Reconnecting${suffix}`,
-      color: "#F59E0B",
-      pillBg: "rgba(245, 158, 11, 0.14)",
-      pillBorder: "rgba(245, 158, 11, 0.35)",
-    };
-  }
-  if (state === "ERROR") {
-    return {
-      label: closeCode ? `Error ${closeCode}` : "Error",
-      color: "#F87171",
-      pillBg: "rgba(220, 38, 38, 0.22)",
-      pillBorder: "rgba(248, 113, 113, 0.55)",
-    };
-  }
-  return {
-    label: "Offline",
-    color: "#EF4444",
-    pillBg: "rgba(239, 68, 68, 0.12)",
-    pillBorder: "rgba(239, 68, 68, 0.28)",
-  };
 }
 
-function getUrgencyBadgeLabel(
+function triggerMediumHaptic(): void {
+  try {
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(
+      () => {}
+    );
+  } catch {
+    // Ignore on unsupported web/runtime environments
+  }
+}
+
+function triggerSelectionHaptic(): void {
+  try {
+    void Haptics.selectionAsync().catch(() => {});
+  } catch {
+    // Ignore on unsupported web/runtime environments
+  }
+}
+
+function getConnectionStatus(
+  state: ConnectionState,
+  reconnectAttempt: number,
+  theme: AppTheme,
+  t: TranslationStrings
+): { label: string; color: string } {
+  if (state === "CONNECTED") {
+    return { label: t.status.connected, color: theme.success };
+  }
+  if (state === "CONNECTING") {
+    return { label: t.status.connecting, color: theme.warning };
+  }
+  if (state === "RECONNECTING") {
+    const suffix = reconnectAttempt > 0 ? ` (${reconnectAttempt})` : "";
+    return { label: `${t.status.reconnecting}${suffix}`, color: theme.warning };
+  }
+  if (state === "ERROR") {
+    return { label: t.status.error, color: theme.danger };
+  }
+  return { label: t.status.offline, color: theme.textMuted };
+}
+
+function getUrgencyIcon(urgency: AlertUrgency): IoniconName {
+  if (urgency === "critical") return "alert-circle";
+  if (urgency === "warning") return "warning";
+  return "information-circle";
+}
+
+function getUrgencyLabel(
   alert: AlertFrame,
-  audioState: AudioAlertServiceState
+  audioState: AudioAlertServiceState,
+  t: TranslationStrings
 ): string {
-  const urgencyWord = alert.urgency.toUpperCase();
+  const base =
+    alert.urgency === "critical"
+      ? t.alert.critical
+      : alert.urgency === "warning"
+        ? t.alert.warning
+        : t.alert.advisory;
+
   if (audioState.muted) {
-    return `${urgencyWord} • MUTED`;
+    return `${base} · ${t.alert.voiceMuted}`;
   }
   if (
     alert.urgency === "critical" &&
     audioState.repeatingCriticalHazardIds.includes(alert.hazardId)
   ) {
-    return "CRITICAL • 4s REPEAT";
+    return `${base} · ${t.alert.repeating}`;
   }
-  if (
-    audioState.isPlaying &&
-    audioState.activeAlert?.alertId === alert.alertId
-  ) {
-    return `${urgencyWord} • VOICE`;
-  }
-  return urgencyWord;
+  return base;
 }
 
-function getAudioPreloadSummary(audioState: AudioAlertServiceState): string {
-  if (audioState.preloaded) {
-    return "3 / 3 MP3 tracks preloaded";
-  }
-  return "0 / 3 preloaded (visual fallback active)";
-}
-
-function formatShortSid(sid: string): string {
-  return sid.length > 8 ? `${sid.slice(0, 8)}…` : sid;
+interface ToastState {
+  message: string;
+  tone: "success" | "warning";
 }
 
 export function DriverHUD(): React.JSX.Element {
+  const insets = useSafeAreaInsets();
+  const { theme, themeMode, uiLang, t, toggleTheme } = usePreferences();
+  const styles = useMemo(() => createStyles(theme), [theme]);
+
   const flashAnim = useRef(new Animated.Value(0)).current;
   const standbyPulseAnim = useRef(new Animated.Value(0)).current;
   const liveDotAnim = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [serviceState, setServiceState] = useState<BackgroundLocationState>(() =>
-    backgroundLocationService.getState()
+  const [serviceState, setServiceState] = useState<BackgroundLocationState>(
+    () => backgroundLocationService.getState()
   );
   const [audioState, setAudioState] = useState<AudioAlertServiceState>(() =>
     audioAlertService.getState()
   );
   const [activeAlert, setActiveAlert] = useState<AlertFrame | null>(null);
-  const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(false);
-  const [demoToolsExpanded, setDemoToolsExpanded] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [hazardToast, setHazardToast] = useState<ToastState | null>(null);
 
   useEffect(() => {
     void audioAlertService.preloadAll();
@@ -169,26 +151,20 @@ export function DriverHUD(): React.JSX.Element {
     const unsubService = backgroundLocationService.subscribe((nextState) => {
       setServiceState(nextState);
     });
-
     const unsubAudio = audioAlertService.subscribe((nextAudio) => {
       setAudioState(nextAudio);
     });
-
     const unsubAlert = backgroundLocationService.onAlert((alert) => {
       setActiveAlert((prev) => {
-        if (!prev || prev.hazardId === alert.hazardId) {
-          return alert;
-        }
+        if (!prev || prev.hazardId === alert.hazardId) return alert;
         return URGENCY_RANK[alert.urgency] >= URGENCY_RANK[prev.urgency]
           ? alert
           : prev;
       });
-
       void audioAlertService.playAlert(alert).then((result) => {
         backgroundLocationService.sendAck(alert, result);
       });
     });
-
     const unsubClear = backgroundLocationService.onClear((clearFrame) => {
       audioAlertService.clearHazard(clearFrame.hazardId);
       setActiveAlert((prev) =>
@@ -197,6 +173,9 @@ export function DriverHUD(): React.JSX.Element {
     });
 
     return () => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+      }
       unsubClear();
       unsubAlert();
       unsubAudio();
@@ -207,11 +186,16 @@ export function DriverHUD(): React.JSX.Element {
   useEffect(() => {
     if (!serviceState.isDriving) {
       setActiveAlert(null);
-      setDemoToolsExpanded(false);
+      setHazardToast(null);
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
       audioAlertService.clearAll();
     }
   }, [serviceState.isDriving]);
 
+  // Smooth critical alert flashing red pulse
   useEffect(() => {
     if (!activeAlert || activeAlert.urgency !== "critical") {
       flashAnim.stopAnimation();
@@ -223,25 +207,23 @@ export function DriverHUD(): React.JSX.Element {
       Animated.sequence([
         Animated.timing(flashAnim, {
           toValue: 1,
-          duration: 380,
+          duration: 460,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: false,
         }),
         Animated.timing(flashAnim, {
           toValue: 0,
-          duration: 380,
+          duration: 460,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: false,
         }),
       ])
     );
-
     loop.start();
-    return () => {
-      loop.stop();
-    };
+    return () => loop.stop();
   }, [activeAlert, flashAnim]);
 
+  // Standby breathing radar ring
   useEffect(() => {
     if (serviceState.isDriving) {
       standbyPulseAnim.stopAnimation();
@@ -253,25 +235,23 @@ export function DriverHUD(): React.JSX.Element {
       Animated.sequence([
         Animated.timing(standbyPulseAnim, {
           toValue: 1,
-          duration: 1800,
+          duration: 2100,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(standbyPulseAnim, {
           toValue: 0,
-          duration: 1800,
+          duration: 2100,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
       ])
     );
-
     loop.start();
-    return () => {
-      loop.stop();
-    };
+    return () => loop.stop();
   }, [serviceState.isDriving, standbyPulseAnim]);
 
+  // Active driving pulsing emerald dot
   useEffect(() => {
     if (!serviceState.isDriving) {
       liveDotAnim.stopAnimation();
@@ -283,1327 +263,1300 @@ export function DriverHUD(): React.JSX.Element {
       Animated.sequence([
         Animated.timing(liveDotAnim, {
           toValue: 1,
-          duration: 950,
+          duration: 1000,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
         Animated.timing(liveDotAnim, {
           toValue: 0,
-          duration: 950,
+          duration: 1000,
           easing: Easing.inOut(Easing.ease),
           useNativeDriver: true,
         }),
       ])
     );
-
     loop.start();
-    return () => {
-      loop.stop();
-    };
+    return () => loop.stop();
   }, [serviceState.isDriving, liveDotAnim]);
 
-  const handleToggleDriving = () => {
-    if (!serviceState.isDriving) {
-      // Unlock audio synchronously inside the user gesture before starting drive.
-      audioAlertService.unlockAudio();
-      void backgroundLocationService.startDriving();
-      return;
+  const showToast = (message: string, tone: "success" | "warning") => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current);
     }
+    setHazardToast({ message, tone });
+    toastTimerRef.current = setTimeout(() => {
+      setHazardToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  };
 
+  const handleStartDriving = () => {
+    triggerMediumHaptic();
+    audioAlertService.unlockAudio();
+    void backgroundLocationService.startDriving();
+  };
+
+  const handleStopDriving = () => {
+    triggerMediumHaptic();
     setActiveAlert(null);
     audioAlertService.clearAll();
     void backgroundLocationService.stopDriving();
   };
 
-  const handleToggleLanguage = () => {
-    const nextLang: DriverLanguage = serviceState.lang === "hi" ? "en" : "hi";
-    backgroundLocationService.setLanguage(nextLang);
-  };
-
-  const handleReportManualHazard = (kind: ManualKind) => {
-    backgroundLocationService.sendManualHazard(kind);
-  };
-
-  const handleDemoBrake = () => {
-    backgroundLocationService.triggerDemoBrake();
-  };
-
-  const handleDemoCrash = () => {
-    backgroundLocationService.triggerDemoCrash();
-  };
-
-  const handleAcknowledgeAlert = () => {
-    if (!activeAlert) return;
-    audioAlertService.acknowledgeHazard(activeAlert.hazardId);
-    setActiveAlert(null);
-  };
-
   const handleToggleMute = () => {
+    triggerSelectionHaptic();
     audioAlertService.toggleMuted();
   };
 
-  const {
-    isDriving,
-    connectionState,
-    reconnectAttempt,
-    lastCloseCode,
-    connectionErrorMessage,
-    lang,
-    sid,
-    seq,
-    queuedHazardsCount,
-    telemetry,
-    config,
-    vehiclesAhead,
-    lastError,
-    lastHeartbeatTime,
-    hasGpsFix,
-    lastHazardNotice,
-  } = serviceState;
+  const handleToggleTheme = () => {
+    triggerSelectionHaptic();
+    toggleTheme();
+  };
 
-  const statusDisplay = getConnectionDisplay(
-    connectionState,
-    reconnectAttempt,
-    lastCloseCode
+  const handleOpenSettings = () => {
+    triggerLightHaptic();
+    setSettingsOpen(true);
+  };
+
+  const handleAcknowledgeAlert = () => {
+    triggerLightHaptic();
+    audioAlertService.acknowledgeHazard(activeAlert?.hazardId);
+    setActiveAlert(null);
+  };
+
+  const handleReportHazard = (kind: ManualKind) => {
+    triggerMediumHaptic();
+    const sent = backgroundLocationService.sendManualHazard(kind);
+    if (!sent) {
+      showToast(t.hazards.queuedOffline, "warning");
+      return;
+    }
+    showToast(
+      kind === "fog" ? t.hazards.fogSignalSent : t.hazards.reportSent,
+      "success"
+    );
+  };
+
+  const statusInfo = getConnectionStatus(
+    serviceState.connectionState,
+    serviceState.reconnectAttempt,
+    theme,
+    t
   );
 
-  const criticalBannerBg = flashAnim.interpolate({
+  const speedKmh = msToKmh(serviceState.telemetry.speed);
+  const headingText =
+    serviceState.telemetry.heading !== null
+      ? `${Math.round(serviceState.telemetry.heading)}°`
+      : "—";
+  const visibilityM = serviceState.config.visibilityM;
+  const fogModeActive = serviceState.config.fogMode === true;
+
+  const animatedCriticalBg = flashAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: ["#7F1D1D", "#DC2626"],
+    outputRange: ["#991B1B", "#DC2626"],
+  });
+  const animatedCriticalBorder = flashAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["rgba(252,165,165,0.45)", "rgba(255,255,255,0.92)"],
   });
 
-  const criticalBannerBorder = flashAnim.interpolate({
+  const outerRingScale = standbyPulseAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: ["#FCA5A5", "#FFFFFF"],
+    outputRange: [1, 1.38],
   });
-
-  const pulseRingScale = standbyPulseAnim.interpolate({
+  const outerRingOpacity = standbyPulseAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 1.24],
+    outputRange: [0.42, 0.04],
   });
-
-  const pulseRingOpacity = standbyPulseAnim.interpolate({
+  const innerRingScale = standbyPulseAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [0.55, 0.12],
+    outputRange: [1, 1.18],
+  });
+  const innerRingOpacity = standbyPulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.55, 0.14],
   });
 
   const liveDotScale = liveDotAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 1.35],
+    outputRange: [0.85, 1.3],
   });
-
   const liveDotOpacity = liveDotAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [1, 0.45],
+    outputRange: [0.65, 1],
   });
 
-  const displaySpeedKmh = msToKmh(telemetry.speed);
-  const headingLabel =
-    telemetry.heading === null
-      ? "Heading —"
-      : `Heading ${Math.round(telemetry.heading)}°`;
+  const isDark = themeMode === "dark";
 
-  const hasVisibility = config.visibilityM !== null;
-  const isLowConfidence = activeAlert !== null && activeAlert.confidence < 0.5;
-  const alertCaptions = activeAlert
-    ? getClipCaption(activeAlert.clipKey, activeAlert.manualKind)
-    : null;
-  const primaryCaption =
-    alertCaptions && (lang === "hi" ? alertCaptions.hi : alertCaptions.en);
-  const secondaryCaption =
-    alertCaptions && (lang === "hi" ? alertCaptions.en : alertCaptions.hi);
-  const manualTitle =
-    activeAlert?.kind === "manual" && activeAlert.manualKind
-      ? MANUAL_KIND_LABELS[activeAlert.manualKind].title
-      : null;
+  const hazardTiles: ReadonlyArray<{
+    kind: ManualKind;
+    label: string;
+    icon: IoniconName;
+    iconColor: string;
+    iconBg: string;
+  }> = [
+    {
+      kind: "accident",
+      label: t.hazards.accident,
+      icon: "warning-outline",
+      iconColor: isDark ? "#F87171" : "#DC2626",
+      iconBg: isDark ? "#2F1418" : "#FEE2E2",
+    },
+    {
+      kind: "stopped",
+      label: t.hazards.stoppedVehicle,
+      icon: "hand-left-outline",
+      iconColor: isDark ? "#FBBF24" : "#D97706",
+      iconBg: isDark ? "#2F2009" : "#FEF3C7",
+    },
+    {
+      kind: "object",
+      label: t.hazards.roadObject,
+      icon: "alert-circle-outline",
+      iconColor: isDark ? "#93C5FD" : "#2563EB",
+      iconBg: isDark ? "#13223D" : "#DBEAFE",
+    },
+    {
+      kind: "fog",
+      label: t.hazards.thickFog,
+      icon: "cloud-outline",
+      iconColor: isDark ? "#34D399" : "#059669",
+      iconBg: isDark ? "#082D24" : "#D1FAE5",
+    },
+  ];
 
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar style="light" />
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* 1. Minimal Top Bar */}
-        <View style={styles.topBar}>
-          <Text style={styles.brandTitle}>Dhundh Kavach</Text>
+  const renderAlertBanner = () => {
+    if (!activeAlert) return null;
 
-          <View style={styles.topBarPills}>
-            <Pressable
-              style={({ pressed }) => [
-                styles.compactPill,
-                styles.langPill,
-                pressed && styles.pillPressed,
-              ]}
-              onPress={handleToggleLanguage}
-              accessibilityRole="button"
-              accessibilityLabel={`Switch language, currently ${
-                lang === "hi" ? "Hindi" : "English"
-              }`}
-            >
-              <Text style={styles.langPillText}>
-                {lang === "hi" ? "HI" : "EN"}
-              </Text>
-            </Pressable>
+    const caption = getClipCaption(activeAlert.clipKey, activeAlert.manualKind);
+    const primaryCaption = uiLang === "hi" ? caption.hi : caption.en;
+    const secondaryCaption = uiLang === "hi" ? caption.en : caption.hi;
+    const isSoftened = activeAlert.confidence < 0.5;
+    const isCritical = activeAlert.urgency === "critical";
+    const isAdvisory = activeAlert.urgency === "advisory";
 
-            <View
-              style={[
-                styles.compactPill,
-                {
-                  backgroundColor: statusDisplay.pillBg,
-                  borderColor: statusDisplay.pillBorder,
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.statusDot,
-                  { backgroundColor: statusDisplay.color },
-                ]}
-              />
-              <Text style={styles.compactPillText}>{statusDisplay.label}</Text>
-            </View>
-
-            <Pressable
-              style={({ pressed }) => [
-                styles.compactPill,
-                audioState.muted ? styles.soundPillMuted : styles.soundPillOn,
-                pressed && styles.pillPressed,
-              ]}
-              onPress={handleToggleMute}
-              accessibilityRole="button"
-              accessibilityLabel={
-                audioState.muted ? "Unmute audio alerts" : "Mute audio alerts"
-              }
-            >
-              <View
-                style={[
-                  styles.soundDot,
-                  {
-                    backgroundColor: audioState.muted ? "#EF4444" : "#38BDF8",
-                  },
-                ]}
-              />
-              <Text style={styles.compactPillText}>
-                {audioState.muted ? "Muted" : "Sound"}
-              </Text>
-            </Pressable>
+    const bannerContent = (
+      <>
+        <View style={styles.alertHeaderRow}>
+          <View style={styles.alertUrgencyPill}>
+            <Ionicons
+              name={getUrgencyIcon(activeAlert.urgency)}
+              size={14}
+              color="#FFFFFF"
+            />
+            <Text style={styles.alertUrgencyText}>
+              {getUrgencyLabel(activeAlert, audioState, t)}
+            </Text>
           </View>
         </View>
 
-        {/* Fatal 4400 Error Banner */}
-        {connectionState === "ERROR" && connectionErrorMessage && (
-          <View style={styles.protocolErrorBanner}>
-            <Text style={styles.protocolErrorTitle}>
-              Connection Halted ({lastCloseCode ?? "ERROR"})
-            </Text>
-            <Text style={styles.protocolErrorBody}>
-              {connectionErrorMessage}
+        <View style={styles.alertDistanceRow}>
+          <Text style={styles.alertDistanceValue}>
+            {Math.round(activeAlert.distanceM)}
+          </Text>
+          <Text style={styles.alertDistanceUnit}>{t.alert.metersAhead}</Text>
+        </View>
+
+        <Text style={styles.alertPrimaryCaption}>{primaryCaption}</Text>
+        <Text style={styles.alertSecondaryCaption}>{secondaryCaption}</Text>
+
+        <View style={styles.alertFooterRow}>
+          <View style={styles.alertMetaChip}>
+            <Text style={styles.alertMetaText}>
+              {activeAlert.reports} {t.alert.reports} ·{" "}
+              {Math.round(activeAlert.confidence * 100)}% {t.alert.confidence}
             </Text>
           </View>
-        )}
 
-        {/* 2. Urgency-Driven Hazard Alert Banner */}
-        {activeAlert && alertCaptions && (
-          <Animated.View
-            style={[
-              styles.alertBanner,
-              activeAlert.urgency === "advisory" && styles.alertBannerAdvisory,
-              activeAlert.urgency === "warning" && styles.alertBannerWarning,
-              activeAlert.urgency === "critical" && {
-                backgroundColor: criticalBannerBg,
-                borderColor: criticalBannerBorder,
-              },
-              isLowConfidence && styles.alertBannerLowConfidence,
+          <Pressable
+            onPress={handleAcknowledgeAlert}
+            style={({ pressed }) => [
+              styles.ackButton,
+              pressed && styles.pressed,
             ]}
+            accessibilityRole="button"
           >
-            <View style={styles.alertTopRow}>
-              <View style={styles.alertAudioCuePill}>
-                <View
-                  style={[
-                    styles.alertCueDot,
-                    activeAlert.urgency === "advisory" &&
-                      styles.alertCueDotAdvisory,
-                  ]}
-                />
-                <Text style={styles.alertAudioCueText}>
-                  {getUrgencyBadgeLabel(activeAlert, audioState)}
-                </Text>
-              </View>
-              <Text style={styles.alertMetaText}>
-                {activeAlert.reports}{" "}
-                {activeAlert.reports === 1 ? "report" : "reports"} •{" "}
-                {Math.round(activeAlert.confidence * 100)}% conf
-              </Text>
-            </View>
+            <Ionicons name="checkmark" size={16} color="#0F172A" />
+            <Text style={styles.ackButtonText}>{t.alert.acknowledge}</Text>
+          </Pressable>
+        </View>
+      </>
+    );
 
-            <View style={styles.alertCalloutRow}>
-              <Text style={styles.alertDistanceCallout}>
-                {Math.round(activeAlert.distanceM)} m AHEAD
-              </Text>
-              {manualTitle && (
-                <View style={styles.manualKindChip}>
-                  <Text style={styles.manualKindChipText}>{manualTitle}</Text>
-                </View>
-              )}
-            </View>
+    if (isCritical) {
+      return (
+        <Animated.View
+          style={[
+            styles.alertBanner,
+            isSoftened && styles.alertSoftened,
+            {
+              backgroundColor: animatedCriticalBg,
+              borderColor: animatedCriticalBorder,
+            },
+          ]}
+        >
+          {bannerContent}
+        </Animated.View>
+      );
+    }
 
-            <Text style={styles.alertPrimaryCaption}>{primaryCaption}</Text>
-            <Text style={styles.alertSecondaryCaption}>{secondaryCaption}</Text>
+    return (
+      <View
+        style={[
+          styles.alertBanner,
+          isSoftened && styles.alertSoftened,
+          isAdvisory ? styles.alertAdvisory : styles.alertWarning,
+        ]}
+      >
+        {bannerContent}
+      </View>
+    );
+  };
 
-            <Text style={styles.alertClipMeta}>
-              Clip {activeAlert.clipKey} •{" "}
-              {resolveClipAsset(activeAlert.clipKey).fileName}
-            </Text>
-
-            <Pressable
-              style={({ pressed }) => [
-                styles.acknowledgeButton,
-                activeAlert.urgency === "advisory" &&
-                  styles.acknowledgeButtonAdvisory,
-                pressed && styles.buttonPressed,
+  return (
+    <View style={styles.root}>
+      {/* Minimal Icon-Only Top Bar */}
+      <View
+        style={[
+          styles.topBar,
+          { paddingTop: Math.max(insets.top + 12, 24) },
+        ]}
+      >
+        <View style={styles.brandBlock}>
+          <Text style={styles.brandTitle} numberOfLines={1}>
+            {t.brand.name}
+          </Text>
+          <View style={styles.statusRow}>
+            <View
+              style={[
+                styles.statusDot,
+                { backgroundColor: statusInfo.color },
               ]}
-              onPress={handleAcknowledgeAlert}
-              accessibilityRole="button"
-              accessibilityLabel="Acknowledge hazard alert"
-            >
-              <Text
-                style={[
-                  styles.acknowledgeButtonText,
-                  activeAlert.urgency === "advisory" &&
-                    styles.acknowledgeButtonTextAdvisory,
-                ]}
-              >
-                Acknowledge
-              </Text>
-            </Pressable>
-          </Animated.View>
-        )}
-
-        {/* 3. Calm Standby Screen (!isDriving) OR 4. Driving Cockpit (isDriving) */}
-        {!isDriving ? (
-          <View style={styles.standbyWrapper}>
-            <View style={styles.standbyHeroCard}>
-              <View style={styles.shieldVisualWrap}>
-                <Animated.View
-                  style={[
-                    styles.shieldPulseRing,
-                    {
-                      opacity: pulseRingOpacity,
-                      transform: [{ scale: pulseRingScale }],
-                    },
-                  ]}
-                />
-                <View style={styles.shieldCoreCircle}>
-                  <View style={styles.shieldEmblemOuter}>
-                    <View style={styles.shieldEmblemInner} />
-                  </View>
-                </View>
-              </View>
-
-              <Text style={styles.standbyHeadline}>Fog Shield Ready</Text>
-              <Text style={styles.standbySubtitle}>
-                Tap below before entering dense fog for calm Hindi/English voice
-                warnings and real-time hazard protection.
-              </Text>
-
-              <Pressable
-                style={({ pressed }) => [
-                  styles.startDrivingButton,
-                  pressed && styles.buttonPressed,
-                ]}
-                onPress={handleToggleDriving}
-                accessibilityRole="button"
-                accessibilityLabel="Start Driving"
-              >
-                <Text style={styles.startDrivingButtonText}>Start Driving</Text>
-              </Pressable>
-            </View>
-
-            {/* Collapsed-by-default Demo & Diagnostics Drawer */}
-            <View style={styles.drawerCard}>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.drawerHeader,
-                  pressed && styles.drawerHeaderPressed,
-                ]}
-                onPress={() => setDiagnosticsExpanded((prev) => !prev)}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: diagnosticsExpanded }}
-              >
-                <Text style={styles.drawerTitle}>Demo & Diagnostics</Text>
-                <Text style={styles.drawerChevron}>
-                  {diagnosticsExpanded ? "Hide" : "Show"}
-                </Text>
-              </Pressable>
-
-              {diagnosticsExpanded && (
-                <View style={styles.drawerBody}>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>WebSocket Endpoint</Text>
-                    <Text style={styles.diagValue} numberOfLines={1}>
-                      {WSS_URL}
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Session ID (sid)</Text>
-                    <Text style={styles.diagValue}>{formatShortSid(sid)}</Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Language</Text>
-                    <Text style={styles.diagValue}>
-                      {lang === "hi" ? "Hindi (hi)" : "English (en)"}
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Audio Preload</Text>
-                    <Text style={styles.diagValue}>
-                      {getAudioPreloadSummary(audioState)}
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Audio Status</Text>
-                    <Text style={styles.diagValue}>
-                      {audioState.lastActionStatus}
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Config Ping Cadence</Text>
-                    <Text style={styles.diagValue}>
-                      {(config.pingIntervalMs / 1000).toFixed(1)}s /{" "}
-                      {config.pingDistanceM}m
-                    </Text>
-                  </View>
-                </View>
-              )}
-            </View>
+            />
+            <Text style={styles.statusLabel} numberOfLines={1}>
+              {statusInfo.label}
+            </Text>
           </View>
-        ) : (
-          <View style={styles.cockpitWrapper}>
-            {/* Protection Active + Optional Fog Mode Pills */}
-            <View style={styles.activeProtectionRow}>
-              <View style={styles.protectionPill}>
-                <Animated.View
-                  style={[
-                    styles.protectionLiveDot,
-                    {
-                      opacity: liveDotOpacity,
-                      transform: [{ scale: liveDotScale }],
-                    },
-                  ]}
-                />
-                <Text style={styles.protectionPillText}>
-                  Background Protection Active
-                </Text>
-              </View>
+        </View>
 
-              {config.fogMode && (
-                <View style={styles.fogModePill}>
-                  <View style={styles.fogModeDot} />
-                  <Text style={styles.fogModePillText}>Fog Mode</Text>
-                </View>
-              )}
-            </View>
+        <View style={styles.topIconActions}>
+          <Pressable
+            onPress={handleToggleMute}
+            style={({ pressed }) => [
+              styles.circleIconBtn,
+              audioState.muted && styles.circleIconBtnMuted,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={
+              audioState.muted ? t.settings.muted : t.settings.soundOn
+            }
+          >
+            <Ionicons
+              name={
+                audioState.muted
+                  ? "volume-mute-outline"
+                  : "volume-high-outline"
+              }
+              size={20}
+              color={audioState.muted ? theme.danger : theme.textPrimary}
+            />
+          </Pressable>
 
-            {/* Hero Speedometer Card */}
-            <View style={styles.speedHeroCard}>
-              <Text style={styles.speedHeroLabel}>CURRENT SPEED</Text>
-              <View style={styles.speedReadoutRow}>
-                <Text style={styles.speedHeroValue}>{displaySpeedKmh}</Text>
-                <Text style={styles.speedHeroUnit}>km/h</Text>
-              </View>
-              <Text style={styles.headingSubtitle}>{headingLabel}</Text>
-            </View>
+          <Pressable
+            onPress={handleToggleTheme}
+            style={({ pressed }) => [
+              styles.circleIconBtn,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={
+              themeMode === "light" ? t.settings.dark : t.settings.light
+            }
+          >
+            <Ionicons
+              name={themeMode === "light" ? "moon-outline" : "sunny-outline"}
+              size={20}
+              color={theme.textPrimary}
+            />
+          </Pressable>
 
-            {/* Clean 2-Column Row: Vehicles Ahead & Visibility / GPS */}
-            <View style={styles.twoColRow}>
-              <View style={styles.metricCard}>
-                <Text style={styles.metricCardLabel}>VEHICLES AHEAD</Text>
-                <Text style={styles.metricCardValue}>{vehiclesAhead}</Text>
-                <View
-                  style={[
-                    styles.metricBadge,
-                    vehiclesAhead > 0
-                      ? styles.activeAheadBadge
-                      : styles.clearVisibilityBadge,
-                  ]}
-                >
-                  <Text
+          <Pressable
+            onPress={handleOpenSettings}
+            style={({ pressed }) => [
+              styles.circleIconBtn,
+              pressed && styles.pressed,
+            ]}
+            accessibilityRole="button"
+            accessibilityLabel={t.settings.title}
+          >
+            <Ionicons
+              name="settings-outline"
+              size={20}
+              color={theme.textPrimary}
+            />
+          </Pressable>
+        </View>
+      </View>
+
+      {/* Main Content */}
+      <ScrollView
+        style={styles.flex}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingBottom: Math.max(insets.bottom + 20, 28) },
+          !serviceState.isDriving && !activeAlert && styles.standbyScrollGrow,
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View
+          style={[
+            styles.contentInner,
+            !serviceState.isDriving && !activeAlert && styles.standbyContainer,
+          ]}
+        >
+          {/* Urgency-Driven Alert Banner */}
+          {renderAlertBanner()}
+
+          {!serviceState.isDriving ? (
+            /* Standby State */
+            <View style={styles.standbyBody}>
+              <View style={styles.standbyHero}>
+                <View style={styles.radarStage}>
+                  <Animated.View
                     style={[
-                      styles.metricBadgeText,
-                      vehiclesAhead > 0
-                        ? styles.activeAheadBadgeText
-                        : styles.clearVisibilityBadgeText,
-                    ]}
-                  >
-                    {vehiclesAhead > 0 ? "In corridor" : "Clear ahead"}
-                  </Text>
-                </View>
-              </View>
-
-              <View style={styles.metricCard}>
-                <Text style={styles.metricCardLabel}>
-                  {hasVisibility ? "VISIBILITY" : "GPS ACCURACY"}
-                </Text>
-                <Text style={styles.metricCardValue}>
-                  {hasVisibility
-                    ? `${Math.round(config.visibilityM as number)} m`
-                    : `±${Math.round(telemetry.acc)} m`}
-                </Text>
-                <View
-                  style={[
-                    styles.metricBadge,
-                    hasVisibility
-                      ? styles.fogRiskBadge
-                      : hasGpsFix
-                        ? styles.liveGpsBadge
-                        : styles.simGpsBadge,
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.gpsMiniDot,
+                      styles.radarRingOuter,
                       {
-                        backgroundColor: hasVisibility
-                          ? "#F59E0B"
-                          : hasGpsFix
-                            ? "#22C55E"
-                            : "#94A3B8",
+                        opacity: outerRingOpacity,
+                        transform: [{ scale: outerRingScale }],
                       },
                     ]}
                   />
-                  <Text
+                  <Animated.View
                     style={[
-                      styles.metricBadgeText,
-                      hasVisibility
-                        ? styles.fogRiskBadgeText
-                        : hasGpsFix
-                          ? styles.liveGpsBadgeText
-                          : styles.simGpsBadgeText,
+                      styles.radarRingInner,
+                      {
+                        opacity: innerRingOpacity,
+                        transform: [{ scale: innerRingScale }],
+                      },
                     ]}
+                  />
+                  <LinearGradient
+                    colors={["#059669", "#047857"]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={styles.standbyShieldCircle}
                   >
-                    {hasVisibility
-                      ? config.fogMode
-                        ? "Fog Advisory"
-                        : "Reported"
-                      : hasGpsFix
-                        ? "Live GPS"
-                        : "Standby GPS"}
+                    <Ionicons
+                      name="shield-checkmark"
+                      size={44}
+                      color="#FFFFFF"
+                    />
+                  </LinearGradient>
+                </View>
+
+                <Text style={styles.standbyTitle}>{t.standby.title}</Text>
+                <Text style={styles.standbySubtitle}>{t.standby.subtitle}</Text>
+              </View>
+
+              <View style={styles.standbyActionBlock}>
+                <Pressable
+                  onPress={handleStartDriving}
+                  style={({ pressed }) => [
+                    styles.startBtnWrapper,
+                    pressed && styles.btnPressed,
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <LinearGradient
+                    colors={["#059669", "#047857"]}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 0 }}
+                    style={styles.startBtnGradient}
+                  >
+                    <Ionicons name="navigate" size={22} color="#FFFFFF" />
+                    <Text style={styles.startBtnText}>
+                      {t.standby.startDriving}
+                    </Text>
+                  </LinearGradient>
+                </Pressable>
+
+                <View style={styles.lockNoteRow}>
+                  <Ionicons
+                    name="lock-closed-outline"
+                    size={15}
+                    color={theme.textMuted}
+                  />
+                  <Text style={styles.lockNoteText}>
+                    {t.standby.screenLockedNote}
                   </Text>
                 </View>
               </View>
             </View>
-
-            {/* Compact 4-Tile Manual Hazard Report Bar */}
-            <View style={styles.reportSection}>
-              <Text style={styles.reportSectionLabel}>REPORT HAZARD</Text>
-              <View style={styles.reportTileRow}>
-                {MANUAL_REPORT_TILES.map((tile) => (
-                  <Pressable
-                    key={tile.kind}
-                    style={({ pressed }) => [
-                      styles.reportTile,
+          ) : (
+            /* Active Driving State */
+            <View style={styles.drivingBody}>
+              {/* Active Protection Capsule Row */}
+              <View style={styles.capsulesRow}>
+                <View style={styles.protectionCapsule}>
+                  <Animated.View
+                    style={[
+                      styles.liveDot,
                       {
-                        backgroundColor: tile.bgColor,
-                        borderColor: tile.borderColor,
+                        opacity: liveDotOpacity,
+                        transform: [{ scale: liveDotScale }],
                       },
-                      pressed && styles.buttonPressed,
                     ]}
-                    onPress={() => handleReportManualHazard(tile.kind)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Report ${MANUAL_KIND_LABELS[tile.kind].title}`}
-                  >
-                    <View
-                      style={[
-                        styles.reportTileDot,
-                        { backgroundColor: tile.accentColor },
-                      ]}
+                  />
+                  <Text style={styles.protectionCapsuleText}>
+                    {t.driving.backgroundProtectionActive}
+                  </Text>
+                </View>
+
+                {fogModeActive && (
+                  <View style={styles.fogCapsule}>
+                    <Ionicons
+                      name="cloud-outline"
+                      size={14}
+                      color={theme.warningText}
                     />
-                    <Text
-                      style={[styles.reportTileText, { color: tile.accentColor }]}
-                      numberOfLines={1}
-                    >
-                      {tile.shortLabel}
+                    <Text style={styles.fogCapsuleText}>
+                      {t.driving.fogMode}
                     </Text>
-                  </Pressable>
-                ))}
+                  </View>
+                )}
               </View>
-            </View>
 
-            {/* Prominent Stop Driving Button */}
-            <Pressable
-              style={({ pressed }) => [
-                styles.stopDrivingButton,
-                pressed && styles.buttonPressed,
-              ]}
-              onPress={handleToggleDriving}
-              accessibilityRole="button"
-              accessibilityLabel="Stop Driving"
-            >
-              <Text style={styles.stopDrivingButtonText}>Stop Driving</Text>
-            </Pressable>
+              {/* Monumental Speedometer Hero Card */}
+              <View style={styles.speedCard}>
+                <Text style={styles.speedLabel}>{t.driving.speed}</Text>
+                <View style={styles.speedValueRow}>
+                  <Text style={styles.speedValue}>{speedKmh}</Text>
+                  <Text style={styles.speedUnit}>{t.driving.kmh}</Text>
+                </View>
+                <View style={styles.headingPill}>
+                  <Ionicons
+                    name="compass-outline"
+                    size={16}
+                    color={theme.accent}
+                  />
+                  <Text style={styles.headingText}>
+                    {t.driving.heading}{" "}
+                    <Text style={styles.headingValue}>{headingText}</Text>
+                  </Text>
+                </View>
+              </View>
 
-            {/* Collapsed-by-default Demo Tools Drawer */}
-            <View style={styles.drawerCard}>
-              <Pressable
-                style={({ pressed }) => [
-                  styles.drawerHeader,
-                  pressed && styles.drawerHeaderPressed,
-                ]}
-                onPress={() => setDemoToolsExpanded((prev) => !prev)}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: demoToolsExpanded }}
-              >
-                <Text style={styles.drawerTitle}>Demo Tools</Text>
-                <Text style={styles.drawerChevron}>
-                  {demoToolsExpanded ? "Hide" : "Show"}
+              {/* 2-Column Metric Cards */}
+              <View style={styles.metricsRow}>
+                <View style={styles.metricCard}>
+                  <View
+                    style={[
+                      styles.metricIconBadge,
+                      { backgroundColor: theme.accentBg },
+                    ]}
+                  >
+                    <Ionicons
+                      name="car-outline"
+                      size={19}
+                      color={theme.accent}
+                    />
+                  </View>
+                  <Text style={styles.metricLabel} numberOfLines={1}>
+                    {t.driving.vehiclesAhead}
+                  </Text>
+                  <Text style={styles.metricValue}>
+                    {serviceState.vehiclesAhead}
+                  </Text>
+                  <Text style={styles.metricSub} numberOfLines={1}>
+                    {t.driving.withinAlertRange}
+                  </Text>
+                </View>
+
+                <View style={styles.metricCard}>
+                  <View
+                    style={[
+                      styles.metricIconBadge,
+                      {
+                        backgroundColor:
+                          visibilityM !== null
+                            ? theme.warningBg
+                            : theme.surfaceMuted,
+                      },
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        visibilityM !== null ? "eye-outline" : "radio-outline"
+                      }
+                      size={19}
+                      color={
+                        visibilityM !== null
+                          ? theme.warning
+                          : serviceState.hasGpsFix
+                            ? theme.success
+                            : theme.textMuted
+                      }
+                    />
+                  </View>
+                  <Text style={styles.metricLabel} numberOfLines={1}>
+                    {visibilityM !== null
+                      ? t.driving.visibility
+                      : t.driving.gpsSignal}
+                  </Text>
+                  <Text style={styles.metricValue}>
+                    {visibilityM !== null
+                      ? `${Math.round(visibilityM)}${t.driving.metersUnit}`
+                      : serviceState.hasGpsFix
+                        ? `±${Math.round(serviceState.telemetry.acc)}${t.driving.metersUnit}`
+                        : "—"}
+                  </Text>
+                  <Text style={styles.metricSub} numberOfLines={1}>
+                    {serviceState.hasGpsFix
+                      ? t.driving.liveGps
+                      : t.driving.acquiringFix}
+                  </Text>
+                </View>
+              </View>
+
+              {/* 2×2 Report Hazard Card */}
+              <View style={styles.hazardCard}>
+                <Text style={styles.hazardSectionTitle}>
+                  {t.hazards.reportHazard}
                 </Text>
-              </Pressable>
 
-              {demoToolsExpanded && (
-                <View style={styles.drawerBody}>
-                  <View style={styles.demoButtonRow}>
-                    <Pressable
-                      style={({ pressed }) => [
-                        styles.demoBrakeButton,
-                        styles.demoHighButton,
-                        pressed && styles.buttonPressed,
-                      ]}
-                      onPress={handleDemoBrake}
-                      accessibilityRole="button"
-                    >
-                      <Text style={styles.demoBrakeButtonText}>
-                        Test Two-Stage Brake
-                      </Text>
-                    </Pressable>
-
-                    <Pressable
-                      style={({ pressed }) => [
-                        styles.demoBrakeButton,
-                        styles.demoCriticalButton,
-                        pressed && styles.buttonPressed,
-                      ]}
-                      onPress={handleDemoCrash}
-                      accessibilityRole="button"
-                    >
-                      <Text style={styles.demoBrakeButtonText}>Test Crash</Text>
-                    </Pressable>
+                <View style={styles.hazardGrid}>
+                  <View style={styles.hazardRow}>
+                    {hazardTiles.slice(0, 2).map((tile) => (
+                      <Pressable
+                        key={tile.kind}
+                        onPress={() => handleReportHazard(tile.kind)}
+                        style={({ pressed }) => [
+                          styles.hazardTile,
+                          pressed && styles.hazardTilePressed,
+                        ]}
+                        accessibilityRole="button"
+                      >
+                        <View
+                          style={[
+                            styles.hazardTileIcon,
+                            { backgroundColor: tile.iconBg },
+                          ]}
+                        >
+                          <Ionicons
+                            name={tile.icon}
+                            size={22}
+                            color={tile.iconColor}
+                          />
+                        </View>
+                        <Text style={styles.hazardTileLabel} numberOfLines={2}>
+                          {tile.label}
+                        </Text>
+                      </Pressable>
+                    ))}
                   </View>
 
-                  {lastHazardNotice && (
-                    <Text style={styles.brakeNoticeText}>
-                      {lastHazardNotice}
-                    </Text>
-                  )}
-
-                  {lastError && (
-                    <Text style={styles.errorNoticeText}>
-                      Last Error: {lastError.code} — {lastError.message}
-                    </Text>
-                  )}
-
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Session ID (sid)</Text>
-                    <Text style={styles.diagValue}>{formatShortSid(sid)}</Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Ping Sequence (seq)</Text>
-                    <Text style={styles.diagValue}>{seq}</Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Queued Hazards</Text>
-                    <Text style={styles.diagValue}>{queuedHazardsCount}</Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>Last Heartbeat</Text>
-                    <Text style={styles.diagValue}>{lastHeartbeatTime}</Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>brakeThresholdMs2</Text>
-                    <Text style={styles.diagValue}>
-                      {config.brakeThresholdMs2} m/s²
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>alertRadiusM</Text>
-                    <Text style={styles.diagValue}>
-                      {config.alertRadiusM} m
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>pingIntervalMs</Text>
-                    <Text style={styles.diagValue}>
-                      {config.pingIntervalMs} ms
-                    </Text>
-                  </View>
-                  <View style={styles.diagRow}>
-                    <Text style={styles.diagLabel}>WebSocket Endpoint</Text>
-                    <Text style={styles.diagValue} numberOfLines={1}>
-                      {WSS_URL}
-                    </Text>
+                  <View style={styles.hazardRow}>
+                    {hazardTiles.slice(2, 4).map((tile) => (
+                      <Pressable
+                        key={tile.kind}
+                        onPress={() => handleReportHazard(tile.kind)}
+                        style={({ pressed }) => [
+                          styles.hazardTile,
+                          pressed && styles.hazardTilePressed,
+                        ]}
+                        accessibilityRole="button"
+                      >
+                        <View
+                          style={[
+                            styles.hazardTileIcon,
+                            { backgroundColor: tile.iconBg },
+                          ]}
+                        >
+                          <Ionicons
+                            name={tile.icon}
+                            size={22}
+                            color={tile.iconColor}
+                          />
+                        </View>
+                        <Text style={styles.hazardTileLabel} numberOfLines={2}>
+                          {tile.label}
+                        </Text>
+                      </Pressable>
+                    ))}
                   </View>
                 </View>
-              )}
+
+                {hazardToast && (
+                  <View
+                    style={[
+                      styles.toastPill,
+                      hazardToast.tone === "warning"
+                        ? styles.toastWarning
+                        : styles.toastSuccess,
+                    ]}
+                  >
+                    <Ionicons
+                      name={
+                        hazardToast.tone === "warning"
+                          ? "cloud-offline-outline"
+                          : "checkmark-circle-outline"
+                      }
+                      size={15}
+                      color={
+                        hazardToast.tone === "warning"
+                          ? theme.warningText
+                          : theme.successText
+                      }
+                    />
+                    <Text
+                      style={[
+                        styles.toastText,
+                        {
+                          color:
+                            hazardToast.tone === "warning"
+                              ? theme.warningText
+                              : theme.successText,
+                        },
+                      ]}
+                    >
+                      {hazardToast.message}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              {/* Stop Driving Button */}
+              <Pressable
+                onPress={handleStopDriving}
+                style={({ pressed }) => [
+                  styles.stopBtn,
+                  pressed && styles.btnPressed,
+                ]}
+                accessibilityRole="button"
+              >
+                <Ionicons
+                  name="stop-circle-outline"
+                  size={22}
+                  color="#FFFFFF"
+                />
+                <Text style={styles.stopBtnText}>{t.driving.stopDriving}</Text>
+              </Pressable>
             </View>
-          </View>
-        )}
+          )}
+        </View>
       </ScrollView>
-    </SafeAreaView>
+
+      <SettingsModal
+        visible={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        audioState={audioState}
+        serviceState={serviceState}
+      />
+    </View>
   );
 }
 
-export default DriverHUD;
+function createStyles(theme: AppTheme) {
+  const isDark = theme.mode === "dark";
 
-const TOP_SAFE_INSET =
-  Platform.OS === "android" ? (RNStatusBar.currentHeight ?? 36) : 0;
+  const cardShadow = Platform.select({
+    ios: {
+      shadowColor: "#0B1220",
+      shadowOffset: { width: 0, height: 8 },
+      shadowOpacity: isDark ? 0 : 0.055,
+      shadowRadius: 18,
+    },
+    android: {
+      elevation: isDark ? 0 : 2,
+    },
+    default: {},
+  });
 
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: "#050811",
-    paddingTop: TOP_SAFE_INSET,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: 18,
-    paddingTop: 20,
-    paddingBottom: Platform.OS === "android" ? 56 : 44,
-    gap: 16,
-  },
+  return StyleSheet.create({
+    root: {
+      flex: 1,
+      backgroundColor: theme.bg,
+    },
+    flex: {
+      flex: 1,
+    },
+    topBar: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 20,
+      paddingBottom: 14,
+      maxWidth: 520,
+      width: "100%",
+      alignSelf: "center",
+    },
+    brandBlock: {
+      flex: 1,
+      gap: 3,
+      paddingRight: 12,
+    },
+    brandTitle: {
+      fontSize: 20,
+      fontWeight: "800",
+      letterSpacing: -0.45,
+      color: theme.brand,
+    },
+    statusRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    statusDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 3.5,
+    },
+    statusLabel: {
+      fontSize: 12.5,
+      fontWeight: "600",
+      color: theme.textSecondary,
+    },
+    topIconActions: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 9,
+    },
+    circleIconBtn: {
+      width: 40,
+      height: 40,
+      borderRadius: 20,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+      alignItems: "center",
+      justifyContent: "center",
+      ...Platform.select({
+        ios: {
+          shadowColor: "#0B1220",
+          shadowOffset: { width: 0, height: 3 },
+          shadowOpacity: isDark ? 0 : 0.05,
+          shadowRadius: 8,
+        },
+        android: {
+          elevation: isDark ? 0 : 1,
+        },
+        default: {},
+      }),
+    },
+    circleIconBtnMuted: {
+      backgroundColor: theme.dangerBg,
+      borderColor: theme.dangerBorder,
+    },
+    scrollContent: {
+      paddingHorizontal: 20,
+      paddingTop: 6,
+    },
+    standbyScrollGrow: {
+      flexGrow: 1,
+    },
+    contentInner: {
+      width: "100%",
+      maxWidth: 480,
+      alignSelf: "center",
+      gap: 16,
+    },
+    standbyContainer: {
+      flexGrow: 1,
+      justifyContent: "center",
+    },
 
-  /* 1. Minimal Top Bar */
-  topBar: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    paddingVertical: 4,
-  },
-  brandTitle: {
-    color: "#FFFFFF",
-    fontSize: 21,
-    fontWeight: "800",
-    letterSpacing: -0.3,
-  },
-  topBarPills: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  compactPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  compactPillText: {
-    color: "#F8FAFC",
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  langPill: {
-    backgroundColor: "#0F172A",
-    borderColor: "#334155",
-  },
-  langPillText: {
-    color: "#E2E8F0",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 0.4,
-  },
-  statusDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  soundPillOn: {
-    backgroundColor: "rgba(56, 189, 248, 0.12)",
-    borderColor: "rgba(56, 189, 248, 0.3)",
-  },
-  soundPillMuted: {
-    backgroundColor: "rgba(239, 68, 68, 0.18)",
-    borderColor: "rgba(239, 68, 68, 0.45)",
-  },
-  soundDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-  },
-  pillPressed: {
-    opacity: 0.78,
-  },
+    /* Alert Banner */
+    alertBanner: {
+      borderRadius: 24,
+      padding: 20,
+      borderWidth: 1.5,
+      gap: 10,
+      shadowColor: "#991B1B",
+      shadowOffset: { width: 0, height: 10 },
+      shadowOpacity: 0.28,
+      shadowRadius: 20,
+      elevation: 8,
+    },
+    alertAdvisory: {
+      backgroundColor: "#B45309",
+      borderColor: "rgba(253, 230, 138, 0.5)",
+      shadowColor: "#B45309",
+    },
+    alertWarning: {
+      backgroundColor: "#B91C1C",
+      borderColor: "rgba(254, 202, 202, 0.45)",
+      shadowColor: "#B91C1C",
+    },
+    alertSoftened: {
+      opacity: 0.8,
+    },
+    alertHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    alertUrgencyPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      backgroundColor: "rgba(0, 0, 0, 0.22)",
+      paddingHorizontal: 11,
+      paddingVertical: 5,
+      borderRadius: 999,
+    },
+    alertUrgencyText: {
+      fontSize: 12,
+      fontWeight: "800",
+      letterSpacing: 0.5,
+      textTransform: "uppercase",
+      color: "#FFFFFF",
+    },
+    alertDistanceRow: {
+      flexDirection: "row",
+      alignItems: "baseline",
+      gap: 8,
+      marginTop: 2,
+    },
+    alertDistanceValue: {
+      fontSize: 52,
+      lineHeight: 56,
+      fontWeight: "800",
+      color: "#FFFFFF",
+      letterSpacing: -1.5,
+      fontVariant: ["tabular-nums"],
+      includeFontPadding: false,
+    },
+    alertDistanceUnit: {
+      fontSize: 20,
+      fontWeight: "700",
+      color: "rgba(255, 255, 255, 0.9)",
+    },
+    alertPrimaryCaption: {
+      fontSize: 17,
+      lineHeight: 23,
+      fontWeight: "700",
+      color: "#FFFFFF",
+    },
+    alertSecondaryCaption: {
+      fontSize: 13.5,
+      lineHeight: 19,
+      fontWeight: "500",
+      color: "rgba(255, 255, 255, 0.82)",
+    },
+    alertFooterRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 10,
+      marginTop: 4,
+    },
+    alertMetaChip: {
+      backgroundColor: "rgba(0, 0, 0, 0.2)",
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 999,
+    },
+    alertMetaText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: "rgba(255, 255, 255, 0.92)",
+    },
+    ackButton: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      backgroundColor: "#FFFFFF",
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderRadius: 999,
+      minHeight: 40,
+      shadowColor: "#000000",
+      shadowOffset: { width: 0, height: 3 },
+      shadowOpacity: 0.14,
+      shadowRadius: 6,
+      elevation: 3,
+    },
+    ackButtonText: {
+      fontSize: 13.5,
+      fontWeight: "800",
+      color: "#0F172A",
+    },
 
-  protocolErrorBanner: {
-    backgroundColor: "rgba(127, 29, 29, 0.45)",
-    borderColor: "rgba(248, 113, 113, 0.55)",
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 2,
-  },
-  protocolErrorTitle: {
-    color: "#FCA5A5",
-    fontSize: 12,
-    fontWeight: "800",
-  },
-  protocolErrorBody: {
-    color: "#FEE2E2",
-    fontSize: 12,
-    fontWeight: "600",
-  },
+    /* Standby State */
+    standbyBody: {
+      flexGrow: 1,
+      justifyContent: "space-between",
+      gap: 36,
+      paddingVertical: 20,
+    },
+    standbyHero: {
+      alignItems: "center",
+      justifyContent: "center",
+      paddingTop: 18,
+    },
+    radarStage: {
+      width: 176,
+      height: 176,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 24,
+    },
+    radarRingOuter: {
+      position: "absolute",
+      width: 152,
+      height: 152,
+      borderRadius: 76,
+      backgroundColor: isDark
+        ? "rgba(16, 185, 129, 0.16)"
+        : "rgba(5, 150, 105, 0.12)",
+    },
+    radarRingInner: {
+      position: "absolute",
+      width: 128,
+      height: 128,
+      borderRadius: 64,
+      borderWidth: 1.5,
+      borderColor: isDark
+        ? "rgba(52, 211, 153, 0.35)"
+        : "rgba(5, 150, 105, 0.28)",
+    },
+    standbyShieldCircle: {
+      width: 108,
+      height: 108,
+      borderRadius: 54,
+      alignItems: "center",
+      justifyContent: "center",
+      shadowColor: "#047857",
+      shadowOffset: { width: 0, height: 14 },
+      shadowOpacity: isDark ? 0.55 : 0.32,
+      shadowRadius: 24,
+      elevation: 10,
+    },
+    standbyTitle: {
+      fontSize: 28,
+      lineHeight: 34,
+      fontWeight: "800",
+      letterSpacing: -0.6,
+      color: theme.textPrimary,
+      textAlign: "center",
+      marginBottom: 10,
+    },
+    standbySubtitle: {
+      fontSize: 15.5,
+      lineHeight: 23,
+      color: theme.textSecondary,
+      textAlign: "center",
+      paddingHorizontal: 14,
+      maxWidth: 380,
+    },
+    standbyActionBlock: {
+      gap: 16,
+      paddingTop: 8,
+    },
+    startBtnWrapper: {
+      borderRadius: 18,
+      shadowColor: "#047857",
+      shadowOffset: { width: 0, height: 10 },
+      shadowOpacity: isDark ? 0.5 : 0.28,
+      shadowRadius: 18,
+      elevation: 7,
+    },
+    startBtnGradient: {
+      minHeight: 64,
+      borderRadius: 18,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 10,
+      paddingHorizontal: 24,
+    },
+    startBtnText: {
+      fontSize: 18,
+      fontWeight: "800",
+      color: "#FFFFFF",
+      letterSpacing: 0.2,
+    },
+    lockNoteRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 7,
+      paddingHorizontal: 12,
+    },
+    lockNoteText: {
+      fontSize: 13,
+      fontWeight: "500",
+      color: theme.textMuted,
+      textAlign: "center",
+    },
 
-  /* 2. Urgency-Driven Alert Banner */
-  alertBanner: {
-    borderRadius: 20,
-    borderWidth: 2.5,
-    padding: 18,
-    gap: 10,
-  },
-  alertBannerAdvisory: {
-    backgroundColor: "#78350F",
-    borderColor: "#FBBF24",
-  },
-  alertBannerWarning: {
-    backgroundColor: "#991B1B",
-    borderColor: "#F87171",
-  },
-  alertBannerLowConfidence: {
-    opacity: 0.76,
-    borderWidth: 1.5,
-  },
-  alertTopRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: 8,
-  },
-  alertAudioCuePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "rgba(0, 0, 0, 0.36)",
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.28)",
-    borderRadius: 999,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  alertCueDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: "#FEF08A",
-  },
-  alertCueDotAdvisory: {
-    backgroundColor: "#FDE68A",
-  },
-  alertAudioCueText: {
-    color: "#FEF08A",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-  },
-  alertMetaText: {
-    color: "#FEE2E2",
-    fontSize: 11,
-    fontWeight: "700",
-    fontVariant: ["tabular-nums"],
-  },
-  alertCalloutRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: 10,
-  },
-  alertDistanceCallout: {
-    color: "#FEF08A",
-    fontSize: 32,
-    fontWeight: "900",
-    letterSpacing: 0.4,
-    fontVariant: ["tabular-nums"],
-  },
-  manualKindChip: {
-    backgroundColor: "rgba(0, 0, 0, 0.32)",
-    borderWidth: 1,
-    borderColor: "rgba(255, 255, 255, 0.3)",
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-  },
-  manualKindChipText: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "800",
-    letterSpacing: 0.3,
-  },
-  alertPrimaryCaption: {
-    color: "#FFFFFF",
-    fontSize: 20,
-    fontWeight: "800",
-    lineHeight: 28,
-  },
-  alertSecondaryCaption: {
-    color: "#FEE2E2",
-    fontSize: 15,
-    fontWeight: "600",
-    lineHeight: 21,
-  },
-  alertClipMeta: {
-    color: "rgba(255, 255, 255, 0.72)",
-    fontSize: 11,
-    fontWeight: "600",
-  },
-  acknowledgeButton: {
-    marginTop: 4,
-    minHeight: 54,
-    backgroundColor: "#FFFFFF",
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: 14,
-  },
-  acknowledgeButtonAdvisory: {
-    backgroundColor: "#FEF3C7",
-  },
-  acknowledgeButtonText: {
-    color: "#7F1D1D",
-    fontSize: 16,
-    fontWeight: "900",
-    letterSpacing: 0.4,
-  },
-  acknowledgeButtonTextAdvisory: {
-    color: "#78350F",
-  },
+    /* Active Driving State */
+    drivingBody: {
+      gap: 14,
+    },
+    capsulesRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      flexWrap: "wrap",
+      gap: 8,
+      marginBottom: 2,
+    },
+    protectionCapsule: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 999,
+      backgroundColor: theme.successBg,
+      borderWidth: 1,
+      borderColor: theme.successBorder,
+    },
+    liveDot: {
+      width: 8,
+      height: 8,
+      borderRadius: 4,
+      backgroundColor: theme.success,
+    },
+    protectionCapsuleText: {
+      fontSize: 12.5,
+      fontWeight: "700",
+      color: theme.successText,
+      letterSpacing: 0.1,
+    },
+    fogCapsule: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 999,
+      backgroundColor: theme.warningBg,
+      borderWidth: 1,
+      borderColor: theme.warningBorder,
+    },
+    fogCapsuleText: {
+      fontSize: 12.5,
+      fontWeight: "700",
+      color: theme.warningText,
+    },
 
-  /* 3. Calm Standby Screen */
-  standbyWrapper: {
-    flex: 1,
-    justifyContent: "space-between",
-    gap: 18,
-    paddingTop: 12,
-  },
-  standbyHeroCard: {
-    backgroundColor: "#0B1120",
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    paddingHorizontal: 22,
-    paddingVertical: 32,
-    alignItems: "center",
-    gap: 16,
-  },
-  shieldVisualWrap: {
-    width: 112,
-    height: 112,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 4,
-  },
-  shieldPulseRing: {
-    position: "absolute",
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    borderWidth: 2,
-    borderColor: "#22C55E",
-    backgroundColor: "rgba(22, 163, 74, 0.14)",
-  },
-  shieldCoreCircle: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    backgroundColor: "rgba(22, 163, 74, 0.18)",
-    borderWidth: 1.5,
-    borderColor: "#22C55E",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  shieldEmblemOuter: {
-    width: 28,
-    height: 32,
-    borderTopLeftRadius: 6,
-    borderTopRightRadius: 6,
-    borderBottomLeftRadius: 16,
-    borderBottomRightRadius: 16,
-    borderWidth: 2.5,
-    borderColor: "#4ADE80",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  shieldEmblemInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: "#4ADE80",
-  },
-  standbyHeadline: {
-    color: "#F8FAFC",
-    fontSize: 26,
-    fontWeight: "800",
-    letterSpacing: -0.3,
-    textAlign: "center",
-  },
-  standbySubtitle: {
-    color: "#94A3B8",
-    fontSize: 14,
-    lineHeight: 21,
-    textAlign: "center",
-    maxWidth: 320,
-  },
-  startDrivingButton: {
-    marginTop: 8,
-    width: "100%",
-    minHeight: 68,
-    backgroundColor: "#16A34A",
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "#22C55E",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 20,
-  },
-  startDrivingButtonText: {
-    color: "#FFFFFF",
-    fontSize: 20,
-    fontWeight: "800",
-    letterSpacing: 0.4,
-  },
+    /* Speedometer Hero Card */
+    speedCard: {
+      backgroundColor: theme.surface,
+      borderRadius: 28,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingVertical: 28,
+      paddingHorizontal: 20,
+      alignItems: "center",
+      gap: 8,
+      ...cardShadow,
+    },
+    speedLabel: {
+      fontSize: 12,
+      fontWeight: "800",
+      letterSpacing: 1.4,
+      textTransform: "uppercase",
+      color: theme.textMuted,
+    },
+    speedValueRow: {
+      flexDirection: "row",
+      alignItems: "baseline",
+      justifyContent: "center",
+      gap: 8,
+    },
+    speedValue: {
+      fontSize: 84,
+      lineHeight: 90,
+      fontWeight: "800",
+      color: theme.textPrimary,
+      letterSpacing: -3,
+      fontVariant: ["tabular-nums"],
+      includeFontPadding: false,
+    },
+    speedUnit: {
+      fontSize: 20,
+      fontWeight: "700",
+      color: theme.textSecondary,
+    },
+    headingPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      backgroundColor: theme.surfaceMuted,
+      paddingHorizontal: 14,
+      paddingVertical: 7,
+      borderRadius: 999,
+      marginTop: 4,
+    },
+    headingText: {
+      fontSize: 13.5,
+      fontWeight: "600",
+      color: theme.textSecondary,
+    },
+    headingValue: {
+      color: theme.textPrimary,
+      fontWeight: "700",
+      fontVariant: ["tabular-nums"],
+    },
 
-  /* 4. Glanceable Driving Cockpit */
-  cockpitWrapper: {
-    gap: 14,
-  },
-  activeProtectionRow: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 8,
-  },
-  protectionPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: "rgba(22, 163, 74, 0.14)",
-    borderWidth: 1,
-    borderColor: "rgba(34, 197, 94, 0.35)",
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-  },
-  protectionLiveDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#22C55E",
-  },
-  protectionPillText: {
-    color: "#86EFAC",
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 0.3,
-  },
-  fogModePill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "rgba(245, 158, 11, 0.16)",
-    borderWidth: 1,
-    borderColor: "rgba(245, 158, 11, 0.45)",
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-  },
-  fogModeDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: "#F59E0B",
-  },
-  fogModePillText: {
-    color: "#FCD34D",
-    fontSize: 12,
-    fontWeight: "800",
-    letterSpacing: 0.3,
-  },
-  speedHeroCard: {
-    backgroundColor: "#0B1120",
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    paddingVertical: 26,
-    paddingHorizontal: 20,
-    alignItems: "center",
-    gap: 6,
-  },
-  speedHeroLabel: {
-    color: "#64748B",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 1.4,
-  },
-  speedReadoutRow: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    justifyContent: "center",
-    gap: 8,
-  },
-  speedHeroValue: {
-    color: "#FFFFFF",
-    fontSize: 72,
-    fontWeight: "900",
-    lineHeight: 80,
-    fontVariant: ["tabular-nums"],
-  },
-  speedHeroUnit: {
-    color: "#94A3B8",
-    fontSize: 18,
-    fontWeight: "700",
-  },
-  headingSubtitle: {
-    color: "#94A3B8",
-    fontSize: 14,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-  },
-  twoColRow: {
-    flexDirection: "row",
-    gap: 12,
-  },
-  metricCard: {
-    flex: 1,
-    backgroundColor: "#0B1120",
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    padding: 16,
-    gap: 10,
-    justifyContent: "space-between",
-  },
-  metricCardLabel: {
-    color: "#64748B",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 1,
-  },
-  metricCardValue: {
-    color: "#F8FAFC",
-    fontSize: 32,
-    fontWeight: "800",
-    fontVariant: ["tabular-nums"],
-  },
-  metricBadge: {
-    alignSelf: "flex-start",
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  metricBadgeText: {
-    fontSize: 11,
-    fontWeight: "700",
-  },
-  activeAheadBadge: {
-    backgroundColor: "rgba(56, 189, 248, 0.14)",
-    borderColor: "rgba(56, 189, 248, 0.35)",
-  },
-  activeAheadBadgeText: {
-    color: "#7DD3FC",
-  },
-  fogRiskBadge: {
-    backgroundColor: "rgba(245, 158, 11, 0.14)",
-    borderColor: "rgba(245, 158, 11, 0.35)",
-  },
-  fogRiskBadgeText: {
-    color: "#FBBF24",
-  },
-  clearVisibilityBadge: {
-    backgroundColor: "rgba(100, 116, 139, 0.16)",
-    borderColor: "rgba(100, 116, 139, 0.3)",
-  },
-  clearVisibilityBadgeText: {
-    color: "#CBD5E1",
-  },
-  liveGpsBadge: {
-    backgroundColor: "rgba(22, 163, 74, 0.14)",
-    borderColor: "rgba(34, 197, 94, 0.35)",
-  },
-  liveGpsBadgeText: {
-    color: "#86EFAC",
-  },
-  simGpsBadge: {
-    backgroundColor: "rgba(100, 116, 139, 0.16)",
-    borderColor: "rgba(100, 116, 139, 0.3)",
-  },
-  simGpsBadgeText: {
-    color: "#CBD5E1",
-  },
-  gpsMiniDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
+    /* 2-Column Metrics */
+    metricsRow: {
+      flexDirection: "row",
+      gap: 12,
+    },
+    metricCard: {
+      flex: 1,
+      backgroundColor: theme.surface,
+      borderRadius: 22,
+      borderWidth: 1,
+      borderColor: theme.border,
+      padding: 16,
+      gap: 4,
+      ...cardShadow,
+    },
+    metricIconBadge: {
+      width: 38,
+      height: 38,
+      borderRadius: 12,
+      alignItems: "center",
+      justifyContent: "center",
+      marginBottom: 6,
+    },
+    metricLabel: {
+      fontSize: 12.5,
+      fontWeight: "700",
+      color: theme.textSecondary,
+    },
+    metricValue: {
+      fontSize: 29,
+      lineHeight: 34,
+      fontWeight: "800",
+      color: theme.textPrimary,
+      letterSpacing: -0.6,
+      fontVariant: ["tabular-nums"],
+      includeFontPadding: false,
+    },
+    metricSub: {
+      fontSize: 12,
+      fontWeight: "500",
+      color: theme.textMuted,
+    },
 
-  /* 4-Tile Manual Report Hazard Bar */
-  reportSection: {
-    backgroundColor: "#0B1120",
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    padding: 14,
-    gap: 10,
-  },
-  reportSectionLabel: {
-    color: "#64748B",
-    fontSize: 11,
-    fontWeight: "800",
-    letterSpacing: 1.1,
-  },
-  reportTileRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  reportTile: {
-    flex: 1,
-    minHeight: 54,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 4,
-    paddingVertical: 8,
-    gap: 5,
-  },
-  reportTileDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  reportTileText: {
-    fontSize: 11,
-    fontWeight: "800",
-    textAlign: "center",
-  },
+    /* 2x2 Report Hazard Card */
+    hazardCard: {
+      backgroundColor: theme.surface,
+      borderRadius: 24,
+      borderWidth: 1,
+      borderColor: theme.border,
+      padding: 16,
+      gap: 12,
+      ...cardShadow,
+    },
+    hazardSectionTitle: {
+      fontSize: 13.5,
+      fontWeight: "800",
+      color: theme.textPrimary,
+      letterSpacing: -0.1,
+      paddingHorizontal: 2,
+    },
+    toastPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 7,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      borderRadius: 12,
+      borderWidth: 1,
+    },
+    toastSuccess: {
+      backgroundColor: theme.successBg,
+      borderColor: theme.successBorder,
+    },
+    toastWarning: {
+      backgroundColor: theme.warningBg,
+      borderColor: theme.warningBorder,
+    },
+    toastText: {
+      fontSize: 12.5,
+      fontWeight: "700",
+      flexShrink: 1,
+      textAlign: "center",
+    },
+    hazardGrid: {
+      gap: 10,
+    },
+    hazardRow: {
+      flexDirection: "row",
+      gap: 10,
+    },
+    hazardTile: {
+      flex: 1,
+      minHeight: 94,
+      backgroundColor: isDark ? theme.surfaceMuted : "#F7F9FB",
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: theme.border,
+      paddingHorizontal: 10,
+      paddingVertical: 14,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 9,
+    },
+    hazardTilePressed: {
+      opacity: 0.78,
+      transform: [{ scale: 0.975 }],
+    },
+    hazardTileIcon: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    hazardTileLabel: {
+      fontSize: 13.5,
+      lineHeight: 18,
+      fontWeight: "700",
+      color: theme.textPrimary,
+      textAlign: "center",
+    },
 
-  stopDrivingButton: {
-    minHeight: 62,
-    backgroundColor: "#DC2626",
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "#EF4444",
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 20,
-  },
-  stopDrivingButtonText: {
-    color: "#FFFFFF",
-    fontSize: 19,
-    fontWeight: "800",
-    letterSpacing: 0.4,
-  },
-
-  /* Shared Pressable Feedback & Collapsible Drawers */
-  buttonPressed: {
-    transform: [{ scale: 0.985 }],
-    opacity: 0.92,
-  },
-  drawerCard: {
-    backgroundColor: "#0B1120",
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: "#1E293B",
-    overflow: "hidden",
-  },
-  drawerHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-  },
-  drawerHeaderPressed: {
-    backgroundColor: "#111827",
-  },
-  drawerTitle: {
-    color: "#94A3B8",
-    fontSize: 13,
-    fontWeight: "700",
-    letterSpacing: 0.3,
-  },
-  drawerChevron: {
-    color: "#64748B",
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  drawerBody: {
-    borderTopWidth: 1,
-    borderTopColor: "#1E293B",
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    gap: 10,
-  },
-  diagRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 12,
-  },
-  diagLabel: {
-    color: "#64748B",
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  diagValue: {
-    color: "#CBD5E1",
-    fontSize: 12,
-    fontWeight: "600",
-    flexShrink: 1,
-    textAlign: "right",
-    fontVariant: ["tabular-nums"],
-  },
-  demoButtonRow: {
-    flexDirection: "row",
-    gap: 10,
-    marginBottom: 2,
-  },
-  demoBrakeButton: {
-    flex: 1,
-    minHeight: 46,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 10,
-    paddingVertical: 10,
-  },
-  demoHighButton: {
-    backgroundColor: "#D97706",
-  },
-  demoCriticalButton: {
-    backgroundColor: "#B91C1C",
-  },
-  demoBrakeButtonText: {
-    color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "800",
-    textAlign: "center",
-  },
-  brakeNoticeText: {
-    color: "#FBBF24",
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  errorNoticeText: {
-    color: "#FCA5A5",
-    fontSize: 12,
-    fontWeight: "700",
-  },
-});
+    /* Stop Button */
+    stopBtn: {
+      minHeight: 60,
+      borderRadius: 16,
+      backgroundColor: theme.stopBtnBg,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 9,
+      paddingHorizontal: 24,
+      marginTop: 2,
+      shadowColor: "#DC2626",
+      shadowOffset: { width: 0, height: 8 },
+      shadowOpacity: isDark ? 0.4 : 0.22,
+      shadowRadius: 14,
+      elevation: 5,
+    },
+    stopBtnText: {
+      fontSize: 17,
+      fontWeight: "800",
+      color: "#FFFFFF",
+      letterSpacing: 0.2,
+    },
+    btnPressed: {
+      opacity: 0.92,
+      transform: [{ scale: 0.985 }],
+    },
+    pressed: {
+      opacity: 0.8,
+    },
+  });
+}

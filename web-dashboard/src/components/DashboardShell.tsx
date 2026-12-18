@@ -1,20 +1,39 @@
 "use client";
 
 import { useState } from "react";
+import {
+  Gauge,
+  Map as MapIcon,
+  Moon,
+  ShieldCheck,
+  Smartphone,
+  SplitSquareHorizontal,
+  Sun,
+  Volume2,
+  VolumeX,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import DemoPhoneAlertModal from "@/components/DemoPhoneAlertModal";
 import { LiveMapView } from "@/components/map";
 import {
   ComparisonView,
   HighwaySimulator,
   unlockBrowserAudio,
 } from "@/components/simulator";
+import { useWebTheme } from "@/context/ThemeContext";
 import { useWebSocket } from "@/context/WebSocketContext";
 
 type DashboardTab = "comparison" | "map" | "simulator";
 
-const TABS: { id: DashboardTab; label: string }[] = [
-  { id: "comparison", label: "Comparison" },
-  { id: "map", label: "Live Map" },
-  { id: "simulator", label: "Simulator" },
+const TABS: {
+  id: DashboardTab;
+  label: string;
+  icon: typeof SplitSquareHorizontal;
+}[] = [
+  { id: "comparison", label: "Comparison", icon: SplitSquareHorizontal },
+  { id: "map", label: "Live Map", icon: MapIcon },
+  { id: "simulator", label: "Simulator", icon: Gauge },
 ];
 
 export default function DashboardShell() {
@@ -32,97 +51,155 @@ export default function DashboardShell() {
     sendSimTick,
     subscribeSimAlerts,
     reconnectSim,
+    sendDemoPhoneAlert,
     audioMuted,
     setAudioMuted,
     playClip,
   } = useWebSocket();
 
+  const { mode, toggleTheme } = useWebTheme();
+
   const [activeTab, setActiveTab] = useState<DashboardTab>("comparison");
+  const [demoModalOpen, setDemoModalOpen] = useState<boolean>(false);
 
   const activeStatus = activeTab === "map" ? controlStatus : simStatus;
   const activeReconnect =
     activeTab === "map" ? reconnectControl : reconnectSim;
   const roleLabel = activeTab === "map" ? "control" : "sim";
+  const liveVehicleCount = fleet?.vehicles?.length ?? 0;
 
-  const statusLabel =
-    activeStatus === "CONNECTED"
-      ? `Connected (${roleLabel})`
-      : activeStatus === "CONNECTING" || activeStatus === "RECONNECTING"
-        ? "Reconnecting"
-        : activeStatus === "ERROR"
-          ? "Protocol Error"
-          : "Offline";
+  const isConnected = activeStatus === "CONNECTED";
+  const isReconnecting =
+    activeStatus === "CONNECTING" || activeStatus === "RECONNECTING";
 
-  const statusDotClass =
-    activeStatus === "CONNECTED"
-      ? "bg-emerald-500"
-      : activeStatus === "CONNECTING" || activeStatus === "RECONNECTING"
-        ? "bg-amber-500 animate-pulse"
-        : "bg-red-500";
+  const statusLabel = isConnected
+    ? `Live · ${roleLabel}`
+    : isReconnecting
+      ? "Reconnecting"
+      : activeStatus === "ERROR"
+        ? "Error"
+        : "Offline";
+
+  const statusPillClass = isConnected
+    ? "border-emerald-200 bg-emerald-50/80 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+    : isReconnecting
+      ? "border-amber-200 bg-amber-50/80 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+      : "border-rose-200 bg-rose-50/80 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300";
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-4 px-6 py-3">
-          {/* Left: Clean Brand */}
+    <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-[#080c14] dark:text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-[#0b1120]/90">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-3 px-6 py-3">
+          {/* Left: Brand */}
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-600 text-xs font-black tracking-wider text-white">
-              DK
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-500 to-blue-600 text-white shadow-sm shadow-emerald-500/20">
+              <ShieldCheck className="h-5 w-5" />
             </div>
-            <h1 className="text-base font-extrabold tracking-tight text-slate-900">
+            <h1 className="text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-50">
               Dhundh Kavach
             </h1>
           </div>
 
-          {/* Center: Minimal Segmented Control */}
+          {/* Center: 3-Tab Segmented Control */}
           <nav
             aria-label="Dashboard Views"
-            className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1"
+            className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/90 p-1 dark:border-slate-800 dark:bg-slate-900/90"
           >
             {TABS.map((tab) => {
+              const Icon = tab.icon;
               const isActive = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`rounded-lg px-4 py-1.5 text-xs font-bold transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
                     isActive
-                      ? "bg-white text-blue-700 shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
+                      ? "bg-white text-blue-700 shadow-xs dark:bg-slate-800 dark:text-sky-300 dark:shadow-none dark:ring-1 dark:ring-slate-700/80"
+                      : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
                   }`}
                 >
-                  {tab.label}
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
                 </button>
               );
             })}
           </nav>
 
-          {/* Right: Audio Toggle & Role WS Status */}
-          <div className="flex items-center gap-2.5">
+          {/* Right: Actions & Status */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDemoModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span className="whitespace-nowrap">Alert Phone</span>
+              {liveVehicleCount > 0 && (
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse dark:bg-emerald-400"
+                  aria-hidden="true"
+                />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => {
                 if (audioMuted) unlockBrowserAudio();
                 setAudioMuted(!audioMuted);
               }}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              aria-label={audioMuted ? "Unmute alert audio" : "Mute alert audio"}
+              title={audioMuted ? "Sound off — click to unmute" : "Sound on — click to mute"}
+              className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
                 audioMuted
-                  ? "border-red-200 bg-red-50 text-red-700"
-                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  ? "border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-400 dark:hover:bg-rose-500/25"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
               }`}
             >
-              {audioMuted ? "Muted" : "Sound On"}
+              {audioMuted ? (
+                <VolumeX className="h-4 w-4" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
             </button>
 
-            <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700">
-              <span className={`h-2 w-2 rounded-full ${statusDotClass}`} />
-              <span>{statusLabel}</span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={
+                mode === "dark" ? "Switch to light theme" : "Switch to dark theme"
+              }
+              title={
+                mode === "dark" ? "Switch to light mode" : "Switch to dark mode"
+              }
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-amber-300 dark:hover:bg-slate-800"
+            >
+              {mode === "dark" ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold ${statusPillClass}`}
+            >
+              {isConnected || isReconnecting ? (
+                <Wifi
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    isReconnecting ? "animate-pulse" : ""
+                  }`}
+                />
+              ) : (
+                <WifiOff className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="whitespace-nowrap">{statusLabel}</span>
               {(activeStatus === "OFFLINE" || activeStatus === "ERROR") && (
                 <button
                   type="button"
                   onClick={activeReconnect}
-                  className="ml-1 rounded bg-blue-600 px-2 py-0.5 text-[11px] font-bold text-white hover:bg-blue-700"
+                  className="ml-0.5 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
                 >
                   Retry
                 </button>
@@ -169,6 +246,14 @@ export default function DashboardShell() {
           />
         )}
       </main>
+
+      <DemoPhoneAlertModal
+        open={demoModalOpen}
+        onClose={() => setDemoModalOpen(false)}
+        liveVehicleCount={liveVehicleCount}
+        onSend={sendDemoPhoneAlert}
+        onPreviewClip={playClip}
+      />
     </div>
   );
 }

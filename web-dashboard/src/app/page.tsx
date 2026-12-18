@@ -1,10 +1,13 @@
 import DashboardShell from "@/components/DashboardShell";
+import { WebThemeProvider } from "@/context/ThemeContext";
 import { WebSocketProvider } from "@/context/WebSocketContext";
 
 export default function HomePage() {
   return (
-    <WebSocketProvider>
-      <DashboardShell />
-    </WebSocketProvider>
+    <WebThemeProvider>
+      <WebSocketProvider>
+        <DashboardShell />
+      </WebSocketProvider>
+    </WebThemeProvider>
   );
 }

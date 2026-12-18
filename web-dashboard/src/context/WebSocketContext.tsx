@@ -11,7 +11,12 @@ import React, {
 } from "react";
 import {
   type BoundingBox,
+  type DistanceBucket,
   type FleetFrame,
+  type HazardFrame,
+  type HazardKind,
+  type ManualKind,
+  type PingFrame,
   type SimAlertsFrame,
   type SimTickFrame,
   buildWsUrl,
@@ -47,6 +52,14 @@ const BASE_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 15000;
 const RATE_LIMIT_BACKOFF_MS = 30000;
 
+const CORRIDOR_DEFAULT_LAT = 28.43217;
+const CORRIDOR_DEFAULT_LON = 77.51234;
+const CORRIDOR_DEFAULT_HEADING = 184;
+const DEMO_HANDSHAKE_TIMEOUT_MS = 5000;
+const DEMO_HAZARD_DELAY_MS = 80;
+const DEMO_CLOSE_DELAY_MS = 450;
+const EARTH_RADIUS_M = 6_371_000;
+
 function getOrCreatePersistedSid(storageKey: string): string {
   if (typeof window === "undefined") {
     return generateUuidV4();
@@ -66,6 +79,64 @@ function jitteredDelayMs(attempt: number): number {
   const exp = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * Math.pow(2, attempt));
   const jitter = exp * 0.3 * Math.random();
   return Math.round(exp + jitter);
+}
+
+function projectPointAhead(
+  latDeg: number,
+  lonDeg: number,
+  bearingDeg: number,
+  distanceM: number
+): { lat: number; lon: number } {
+  const angularDist = distanceM / EARTH_RADIUS_M;
+  const brng = (bearingDeg * Math.PI) / 180;
+  const lat1 = (latDeg * Math.PI) / 180;
+  const lon1 = (lonDeg * Math.PI) / 180;
+
+  const sinLat2 =
+    Math.sin(lat1) * Math.cos(angularDist) +
+    Math.cos(lat1) * Math.sin(angularDist) * Math.cos(brng);
+  const lat2 = Math.asin(Math.max(-1, Math.min(1, sinLat2)));
+  const y = Math.sin(brng) * Math.sin(angularDist) * Math.cos(lat1);
+  const x = Math.cos(angularDist) - Math.sin(lat1) * Math.sin(lat2);
+  const lon2 = lon1 + Math.atan2(y, x);
+
+  return {
+    lat: Number(((lat2 * 180) / Math.PI).toFixed(5)),
+    lon: Number(((lon2 * 180) / Math.PI).toFixed(5)),
+  };
+}
+
+function resolveDemoClipKey(
+  kind: HazardKind,
+  distanceM: DistanceBucket,
+  manualKind?: ManualKind
+): string {
+  if (kind === "manual") {
+    if (manualKind === "accident") return `hz_crash_${distanceM}`;
+    if (manualKind === "stopped") return `hz_stopped_${distanceM}`;
+    return `hz_manual_${distanceM}`;
+  }
+  return `hz_${kind}_${distanceM}`;
+}
+
+function normalizeHeading(raw: number | null | undefined): number {
+  if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+    return CORRIDOR_DEFAULT_HEADING;
+  }
+  return Number((((raw % 360) + 360) % 360).toFixed(1));
+}
+
+export interface DemoPhoneAlertParams {
+  kind: HazardKind;
+  manualKind?: ManualKind;
+  distanceM: DistanceBucket;
+}
+
+export interface DemoPhoneAlertResult {
+  ok: boolean;
+  detail: string;
+  targetUsed: "live_phone" | "corridor_default";
+  clipKey: string;
 }
 
 type SimAlertsListener = (frame: SimAlertsFrame) => void;
@@ -89,6 +160,10 @@ export interface WebSocketContextValue {
   sendSimTick: (tick: SimTickFrame) => boolean;
   subscribeSimAlerts: (listener: SimAlertsListener) => () => void;
   reconnectSim: () => void;
+  // Demo Phone Voice Alert (temporary Protocol v1.1 role=driver session)
+  sendDemoPhoneAlert: (
+    params: DemoPhoneAlertParams
+  ) => Promise<DemoPhoneAlertResult>;
   // Audio
   audioMuted: boolean;
   setAudioMuted: (muted: boolean) => void;
@@ -122,6 +197,10 @@ export function WebSocketProvider({
   const [audioMuted, setAudioMuted] = useState<boolean>(false);
   const audioMutedRef = useRef<boolean>(false);
   audioMutedRef.current = audioMuted;
+
+  // Latest fleet ref for stable demo alert anchor lookup
+  const fleetRef = useRef<FleetFrame | null>(null);
+  fleetRef.current = fleet;
 
   // Refs for role=control socket
   const controlWsRef = useRef<WebSocket | null>(null);
@@ -469,6 +548,259 @@ export function WebSocketProvider({
     };
   }, []);
 
+  const sendDemoPhoneAlert = useCallback(
+    async (params: DemoPhoneAlertParams): Promise<DemoPhoneAlertResult> => {
+      const clipKey = resolveDemoClipKey(
+        params.kind,
+        params.distanceM,
+        params.manualKind
+      );
+      const firstVehicle = fleetRef.current?.vehicles?.[0];
+      const hasLiveVehicle = Boolean(
+        firstVehicle &&
+          Number.isFinite(firstVehicle.lat) &&
+          Number.isFinite(firstVehicle.lon)
+      );
+
+      const targetUsed: "live_phone" | "corridor_default" = hasLiveVehicle
+        ? "live_phone"
+        : "corridor_default";
+      const anchorLat =
+        hasLiveVehicle && firstVehicle
+          ? firstVehicle.lat
+          : CORRIDOR_DEFAULT_LAT;
+      const anchorLon =
+        hasLiveVehicle && firstVehicle
+          ? firstVehicle.lon
+          : CORRIDOR_DEFAULT_LON;
+      const anchorHeading =
+        hasLiveVehicle && firstVehicle
+          ? normalizeHeading(firstVehicle.heading)
+          : CORRIDOR_DEFAULT_HEADING;
+
+      const hazardCoords = projectPointAhead(
+        anchorLat,
+        anchorLon,
+        anchorHeading,
+        params.distanceM
+      );
+
+      return new Promise<DemoPhoneAlertResult>((resolve) => {
+        let settled = false;
+        let hazardSent = false;
+        let handshakeTimer: ReturnType<typeof setTimeout> | null = null;
+        let hazardTimer: ReturnType<typeof setTimeout> | null = null;
+        let closeTimer: ReturnType<typeof setTimeout> | null = null;
+        let tempWs: WebSocket | null = null;
+
+        const clearTimers = () => {
+          if (handshakeTimer) {
+            clearTimeout(handshakeTimer);
+            handshakeTimer = null;
+          }
+          if (hazardTimer) {
+            clearTimeout(hazardTimer);
+            hazardTimer = null;
+          }
+          if (closeTimer) {
+            clearTimeout(closeTimer);
+            closeTimer = null;
+          }
+        };
+
+        const finish = (ok: boolean, detail: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimers();
+
+          if (tempWs) {
+            const wsToClose = tempWs;
+            tempWs = null;
+            wsToClose.onopen = null;
+            wsToClose.onmessage = null;
+            wsToClose.onerror = null;
+            wsToClose.onclose = null;
+            if (
+              wsToClose.readyState === WebSocket.OPEN ||
+              wsToClose.readyState === WebSocket.CONNECTING
+            ) {
+              try {
+                wsToClose.close(1000);
+              } catch {
+                // Ignore close race errors
+              }
+            }
+          }
+
+          if (!unmountedRef.current) {
+            appendControlLog({
+              id: `demo-alert-${Date.now()}`,
+              direction: ok ? "OUT" : "SYSTEM",
+              eventType: "demo_alert",
+              title: ok
+                ? `Demo voice alert sent (${clipKey})`
+                : `Demo voice alert failed (${clipKey})`,
+              summary: detail,
+              timestamp: Date.now(),
+            });
+          }
+
+          resolve({ ok, detail, targetUsed, clipKey });
+        };
+
+        const url = buildWsUrl({
+          baseUrl: SHARED_WSS_URL,
+          sid: generateUuidV4(),
+          role: "driver",
+          lang: "hi",
+        });
+
+        try {
+          tempWs = new WebSocket(url);
+        } catch (err) {
+          const message =
+            err instanceof Error ? err.message : "Could not open WebSocket";
+          finish(false, message);
+          return;
+        }
+
+        handshakeTimer = setTimeout(() => {
+          finish(
+            false,
+            `Handshake timed out after ${DEMO_HANDSHAKE_TIMEOUT_MS / 1000}s — verify WebSocket server is reachable.`
+          );
+        }, DEMO_HANDSHAKE_TIMEOUT_MS);
+
+        tempWs.onmessage = (event) => {
+          if (settled) return;
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(String(event.data));
+          } catch {
+            return;
+          }
+
+          if (isErrorFrame(parsed)) {
+            finish(false, `${parsed.code}: ${parsed.message}`);
+            return;
+          }
+
+          if (isConnectedFrame(parsed) && !hazardSent && tempWs) {
+            if (handshakeTimer) {
+              clearTimeout(handshakeTimer);
+              handshakeTimer = null;
+            }
+
+            const ws = tempWs;
+            if (ws.readyState !== WebSocket.OPEN) {
+              finish(false, "Connection closed before position ping could send.");
+              return;
+            }
+
+            const pingFrame: PingFrame = {
+              type: "ping",
+              seq: 0,
+              lat: hazardCoords.lat,
+              lon: hazardCoords.lon,
+              heading: anchorHeading,
+              speed: 0,
+              acc: 5.0,
+            };
+
+            try {
+              ws.send(JSON.stringify(pingFrame));
+            } catch (err) {
+              finish(
+                false,
+                err instanceof Error ? err.message : "Failed to send ping frame"
+              );
+              return;
+            }
+
+            hazardTimer = setTimeout(() => {
+              if (settled) return;
+              if (!tempWs || tempWs.readyState !== WebSocket.OPEN) {
+                finish(
+                  false,
+                  "Connection closed before hazard frame could send."
+                );
+                return;
+              }
+
+              const hazardFrame: HazardFrame = {
+                type: "hazard",
+                clientEventId: generateUuidV4(),
+                kind: params.kind,
+                lat: hazardCoords.lat,
+                lon: hazardCoords.lon,
+                heading: anchorHeading,
+                speed: 0,
+                gpsConfirmed: params.kind !== "manual",
+                ...(params.kind === "brake"
+                  ? { peak: 7.4, durationMs: 650 }
+                  : params.kind === "crash"
+                    ? { peak: 42.0, durationMs: 500 }
+                    : {}),
+                ...(params.kind === "manual" && params.manualKind
+                  ? { manualKind: params.manualKind }
+                  : {}),
+                detectedAt: Date.now(),
+              };
+
+              try {
+                tempWs.send(JSON.stringify(hazardFrame));
+                hazardSent = true;
+              } catch (err) {
+                finish(
+                  false,
+                  err instanceof Error
+                    ? err.message
+                    : "Failed to send hazard frame"
+                );
+                return;
+              }
+
+              const anchorLabel =
+                targetUsed === "live_phone"
+                  ? "live phone anchor"
+                  : "Yamuna Expressway default";
+              closeTimer = setTimeout(() => {
+                finish(
+                  true,
+                  `Dispatched ${clipKey} ${params.distanceM}m ahead (${anchorLabel} · ${hazardCoords.lat}, ${hazardCoords.lon})`
+                );
+              }, DEMO_CLOSE_DELAY_MS);
+            }, DEMO_HAZARD_DELAY_MS);
+          }
+        };
+
+        tempWs.onerror = () => {
+          if (!hazardSent) {
+            finish(
+              false,
+              "Unable to reach WebSocket server for demo alert dispatch."
+            );
+          }
+        };
+
+        tempWs.onclose = (event) => {
+          if (settled) return;
+          if (event.code === 4400) {
+            finish(false, "Protocol mismatch (4400) on driver handshake.");
+            return;
+          }
+          if (!hazardSent) {
+            finish(
+              false,
+              `Socket closed unexpectedly (${event.code}) before alert dispatch.`
+            );
+          }
+        };
+      });
+    },
+    [appendControlLog]
+  );
+
   const playClip = useCallback((clipKey: string) => {
     playClipAudio(clipKey, {
       muted: audioMutedRef.current,
@@ -494,6 +826,7 @@ export function WebSocketProvider({
       sendSimTick,
       subscribeSimAlerts,
       reconnectSim,
+      sendDemoPhoneAlert,
       audioMuted,
       setAudioMuted,
       playClip,
@@ -509,6 +842,7 @@ export function WebSocketProvider({
       playClip,
       reconnectControl,
       reconnectSim,
+      sendDemoPhoneAlert,
       sendSimTick,
       setIncludeSim,
       simError,

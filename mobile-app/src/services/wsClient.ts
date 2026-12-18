@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   DEFAULT_SERVER_CONFIG,
   type AckFrame,
@@ -55,6 +56,9 @@ export interface WsClientOptions {
   lang?: DriverLanguage;
 }
 
+const DRIVER_SID_STORAGE_KEY = "dk_driver_sid_v1";
+const UUID_V4_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_OFFLINE_HAZARD_QUEUE = 10;
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 15_000;
@@ -64,7 +68,10 @@ const NO_POSITION_RESEND_COOLDOWN_MS = 2_000;
 
 export class DhundhWsClient {
   private readonly baseUrl: string;
-  private readonly sid: string;
+  private sid: string;
+  private sidHydrated = false;
+  private sidHydrationPromise: Promise<void> | null = null;
+  private connectGeneration = 0;
 
   private lang: DriverLanguage;
   private ws: WebSocket | null = null;
@@ -163,7 +170,10 @@ export class DhundhWsClient {
     this.lastCloseCode = null;
     this.lastErrorMessage = null;
     this.clearReconnectTimer();
-    this.openSocket(this.reconnectAttempt > 0 ? "RECONNECTING" : "CONNECTING");
+    const generation = ++this.connectGeneration;
+    const targetState: "CONNECTING" | "RECONNECTING" =
+      this.reconnectAttempt > 0 ? "RECONNECTING" : "CONNECTING";
+    this.openSocketAfterSidHydration(targetState, generation);
   }
 
   public reconnectNow(): void {
@@ -172,7 +182,8 @@ export class DhundhWsClient {
     this.lastErrorMessage = null;
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
-    this.openSocket("RECONNECTING");
+    const generation = ++this.connectGeneration;
+    this.openSocketAfterSidHydration("RECONNECTING", generation);
   }
 
   public setLanguage(nextLang: DriverLanguage): void {
@@ -190,12 +201,14 @@ export class DhundhWsClient {
     ) {
       this.clearReconnectTimer();
       this.reconnectAttempt = 0;
-      this.openSocket("RECONNECTING");
+      const generation = ++this.connectGeneration;
+      this.openSocketAfterSidHydration("RECONNECTING", generation);
     }
   }
 
   public disconnect(): void {
     this.manuallyClosed = true;
+    this.connectGeneration += 1;
     this.clearReconnectTimer();
     this.reconnectAttempt = 0;
     this.handshakeComplete = false;
@@ -398,6 +411,51 @@ export class DhundhWsClient {
     if (!requeued) {
       this.notifyQueueListeners();
     }
+  }
+
+  private async hydrateSid(): Promise<void> {
+    if (this.sidHydrated) {
+      return;
+    }
+    if (this.sidHydrationPromise) {
+      return this.sidHydrationPromise;
+    }
+
+    this.sidHydrationPromise = (async () => {
+      try {
+        const stored = await AsyncStorage.getItem(DRIVER_SID_STORAGE_KEY);
+        if (stored && UUID_V4_PATTERN.test(stored)) {
+          this.sid = stored;
+        } else {
+          await AsyncStorage.setItem(DRIVER_SID_STORAGE_KEY, this.sid);
+        }
+      } catch {
+        // Fallback to in-memory generated UUID v4 when AsyncStorage is unavailable.
+      } finally {
+        this.sidHydrated = true;
+        this.sidHydrationPromise = null;
+      }
+    })();
+
+    return this.sidHydrationPromise;
+  }
+
+  private openSocketAfterSidHydration(
+    initialState: "CONNECTING" | "RECONNECTING",
+    generation: number
+  ): void {
+    if (this.sidHydrated) {
+      this.openSocket(initialState);
+      return;
+    }
+
+    this.setState(initialState);
+    void this.hydrateSid().then(() => {
+      if (this.manuallyClosed || generation !== this.connectGeneration) {
+        return;
+      }
+      this.openSocket(initialState);
+    });
   }
 
   private openSocket(initialState: "CONNECTING" | "RECONNECTING"): void {

@@ -162,20 +162,23 @@ export class BackgroundLocationService {
         reconnectAttempt: meta.reconnectAttempt,
         lastCloseCode: meta.closeCode,
         connectionErrorMessage: meta.errorMessage,
+        sid: this.wsClient.getSid(),
         seq: this.wsClient.getPingSeq(),
       });
     });
 
     this.wsClient.onConnected(() => {
+      const queuedBeforePing = this.wsClient.getQueuedHazardsCount();
       this.updateState({
+        sid: this.wsClient.getSid(),
         lastError: null,
         seq: this.wsClient.getPingSeq(),
-        queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+        queuedHazardsCount: queuedBeforePing,
       });
 
-      // Immediately send an initial ping after `connected` so the server has
-      // position before flushing any offline-queued hazards.
-      if (this.state.isDriving) {
+      // Immediately send an initial ping after `connected` once a real GPS fix
+      // exists so the server has position before flushing any offline-queued hazards.
+      if (this.state.isDriving && this.state.hasGpsFix) {
         this.emitPing(this.state.telemetry);
       }
     });
@@ -278,6 +281,7 @@ export class BackgroundLocationService {
 
     this.updateState({
       isDriving: true,
+      sid: this.wsClient.getSid(),
       seq: 0,
       lastHeartbeatTime: "Handshaking...",
       hasGpsFix: false,
@@ -315,6 +319,7 @@ export class BackgroundLocationService {
       seq: 0,
       vehiclesAhead: 0,
       hazards: [],
+      lastHeartbeatTime: "—",
       queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
     });
   }
@@ -344,29 +349,6 @@ export class BackgroundLocationService {
         : `Manual "${manualKind}" hazard queued (offline)`,
     });
     return sent;
-  }
-
-  /**
-   * Demo Tools: sends a realistic two-stage brake hazard:
-   * Stage 1 (`gpsConfirmed: false`) immediately, then Stage 2 (`gpsConfirmed: true`)
-   * 1.4s later with the exact same `clientEventId`.
-   */
-  public triggerDemoBrake(): void {
-    const config = this.wsClient.getConfig();
-    const peak = Number(Math.max(config.brakeThresholdMs2 + 2.4, 8.2).toFixed(2));
-    const durationMs = Math.max(config.brakeMinDurationMs + 150, 550);
-    this.emitTwoStageBrake(peak, durationMs, true, "Demo two-stage brake");
-  }
-
-  /**
-   * Demo Tools: sends a crash hazard using authoritative crash threshold.
-   */
-  public triggerDemoCrash(): boolean {
-    const config = this.wsClient.getConfig();
-    const peak = Number(
-      Math.min(80, Math.max(config.crashThresholdMs2 + 3.5, 42.5)).toFixed(2)
-    );
-    return this.emitCrashHazard(peak, 180, "Demo crash");
   }
 
   public async handleIncomingLocations(
@@ -610,7 +592,7 @@ export class BackgroundLocationService {
             foregroundService: {
               notificationTitle: "Dhundh Kavach Active — Monitoring Road Ahead",
               notificationBody: "Background GPS & fog collision shield running.",
-              notificationColor: "#16A34A",
+              notificationColor: "#059669",
             },
           });
         }
@@ -747,7 +729,6 @@ export class BackgroundLocationService {
         this.emitTwoStageBrake(
           peak,
           durationMs,
-          false,
           `Accelerometer ${peak.toFixed(1)} m/s²`
         );
       }
@@ -765,7 +746,7 @@ export class BackgroundLocationService {
     this.activePingIntervalMs = intervalMs;
 
     this.fallbackInterval = setInterval(() => {
-      if (!this.state.isDriving) {
+      if (!this.state.isDriving || !this.state.hasGpsFix) {
         return;
       }
 
@@ -787,6 +768,10 @@ export class BackgroundLocationService {
   }
 
   private emitPing(snapshot: LiveTelemetry): void {
+    if (!this.state.hasGpsFix) {
+      return;
+    }
+
     const config = this.wsClient.getConfig();
     if (snapshot.acc > config.maxAccuracyM) {
       return;
@@ -815,7 +800,6 @@ export class BackgroundLocationService {
   private emitTwoStageBrake(
     peak: number,
     durationMs: number,
-    forceStage2Confirm: boolean,
     sourceLabel: string
   ): void {
     const now = Date.now();
@@ -853,8 +837,7 @@ export class BackgroundLocationService {
 
       const current = this.state.telemetry;
       const speedDropMs = speedAtStage1 - current.speed;
-      const gpsConfirmed =
-        forceStage2Confirm || speedDropMs >= STAGE2_GPS_SPEED_DROP_MS;
+      const gpsConfirmed = speedDropMs >= STAGE2_GPS_SPEED_DROP_MS;
 
       if (!gpsConfirmed) {
         return;

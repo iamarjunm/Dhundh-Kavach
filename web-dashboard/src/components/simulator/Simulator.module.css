@@ -1,16 +1,17 @@
 .fogPlume {
   background:
-    radial-gradient(ellipse at 22% 40%, rgba(255, 255, 255, 0.44), transparent 56%),
-    radial-gradient(ellipse at 74% 58%, rgba(241, 245, 249, 0.42), transparent 58%);
-  animation: dkFogDrift 13s linear infinite alternate;
+    radial-gradient(ellipse at 20% 38%, rgba(255, 255, 255, 0.46), transparent 56%),
+    radial-gradient(ellipse at 74% 60%, rgba(241, 245, 249, 0.44), transparent 58%),
+    radial-gradient(ellipse at 48% 20%, rgba(226, 232, 240, 0.28), transparent 50%);
+  animation: dkFogDrift 14s ease-in-out infinite alternate;
 }
 
 @keyframes dkFogDrift {
   0% {
-    transform: translateX(-3%);
+    transform: translate3d(-3%, 0, 0);
   }
   100% {
-    transform: translateX(3%);
+    transform: translate3d(3%, 0, 0);
   }
 }
 
@@ -18,33 +19,33 @@
   clip-path: polygon(0 36%, 100% 0%, 100% 100%, 0 64%);
   background: linear-gradient(
     90deg,
-    rgba(254, 240, 138, 0.48) 0%,
-    rgba(254, 240, 138, 0.14) 65%,
+    rgba(254, 243, 199, 0.54) 0%,
+    rgba(254, 240, 138, 0.16) 62%,
     transparent 100%
   );
 }
 
 .v2vRing {
-  animation: dkPulseRing 1.25s ease-out infinite;
+  animation: dkPulseRing 1.3s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
 @keyframes dkPulseRing {
   0% {
-    transform: scale(0.72);
+    transform: scale(0.76);
     opacity: 0.95;
   }
   100% {
-    transform: scale(1.95);
+    transform: scale(2.05);
     opacity: 0;
   }
 }
 
 .radarWave {
-  animation: dkRadarWave 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: dkRadarWave 1.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 .radarWaveDelayed {
-  animation: dkRadarWave 1.6s cubic-bezier(0.16, 1, 0.3, 1) 0.25s forwards;
+  animation: dkRadarWave 1.65s cubic-bezier(0.16, 1, 0.3, 1) 0.28s forwards;
 }
 
 @keyframes dkRadarWave {
@@ -53,7 +54,7 @@
     opacity: 0.95;
   }
   100% {
-    transform: translate(-50%, -50%) scale(4.5);
+    transform: translate(-50%, -50%) scale(4.6);
     opacity: 0;
   }
 }
@@ -73,4 +74,56 @@
   75% {
     transform: translateX(3px) rotate(2deg);
   }
+}
+
+.fogSlider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  outline: none;
+}
+
+.fogSlider:focus-visible {
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.28);
+}
+
+.fogSlider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.fogSlider::-webkit-slider-thumb:hover {
+  transform: scale(1.08);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+}
+
+.fogSlider::-moz-range-thumb {
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.fogSlider::-moz-range-thumb:hover {
+  transform: scale(1.08);
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+}
+
+.fogSlider::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: transparent;
 }
