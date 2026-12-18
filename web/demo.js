@@ -73,6 +73,22 @@ function at(pts, cum, m) {
   return { lat, lon, heading: bearing(pts[i - 1], pts[i]) };
 }
 
+let logPaused = false;
+function frameLog(dir, who, obj) {
+  if (logPaused) return;
+  const el = document.getElementById('frames');
+  if (!el) return;
+  const t = new Date().toLocaleTimeString('en-GB', { hour12: false });
+  const cls = dir === 'tx' ? 'tx' : (obj && obj.type === 'error') ? 'er' : 'rx';
+  const arrow = dir === 'tx' ? '\u2192' : '\u2190';
+  const body = typeof obj === 'string' ? obj : JSON.stringify(obj);
+  el.insertAdjacentHTML('beforeend',
+    `<span class="t">${t}</span> <span class="${cls}">${arrow} <span class="nb">${who}</span> ${body}</span>\n`);
+  // Keep it bounded: a long run would otherwise grow without limit.
+  while (el.childNodes.length > 600) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
 const feed = (html) => {
   const el = $('feed');
   if (el.textContent === 'waiting…') el.textContent = '';
@@ -91,7 +107,11 @@ function connect(label, lang, cls) {
     setTimeout(() => rej(new Error('timeout ' + label)), 12000);
   });
 }
-const tx = (ws, o) => ws.readyState === 1 && ws.send(JSON.stringify(o));
+const tx = (ws, o) => {
+  if (ws.readyState !== 1) return;
+  ws.send(JSON.stringify(o));
+  frameLog('tx', ws.label, o);
+};
 
 // ---------- map ----------
 async function boot() {
@@ -177,6 +197,7 @@ async function run() {
   running = true; $('run').disabled = true;
   $('feed').textContent = ''; $('mA').textContent = '0'; $('mL').textContent = '–';
   traffic = []; hazardAt = null;
+  document.getElementById('frames').textContent = '';
 
   const s = SCENARIOS[$('scenario').value];
   // Shift the whole run sideways by a few hundred metres each time. Hazards
@@ -199,8 +220,11 @@ async function run() {
   clearScreen($('pA')); clearScreen($('pB'));
 
   let alerts = 0, alerted = false, hazLat = null, hazLon = null, lastNeedM = null;
+  lead.onmessage = e => frameLog('rx', 'lead', JSON.parse(e.data));
+
   follow.onmessage = e => {
     const m = JSON.parse(e.data);
+    frameLog('rx', 'follow', m);
     if (m.type === 'traffic') { traffic = m.vehicles || []; return; }
     if (m.type !== 'alert') return;
     hazardAt = { lat: m.lat, lon: m.lon };
@@ -307,3 +331,10 @@ $('reset').onclick = () => {
 
 $('run').disabled = true;
 boot().catch(e => { $('status').textContent = 'map failed: ' + e.message; });
+
+document.getElementById('pause').onclick = (e) => {
+  logPaused = !logPaused;
+  e.target.textContent = logPaused ? 'Resume' : 'Pause';
+};
+document.getElementById('wipe').onclick = () =>
+  document.getElementById('frames').textContent = '';

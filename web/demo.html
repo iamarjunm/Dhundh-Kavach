@@ -51,7 +51,7 @@
   .screen .sub{font:11.5px var(--mono);color:var(--dim);margin-top:7px}
   .screen .spd{font:700 20px var(--mono);margin-top:9px}
 
-  .side{position:absolute;top:60px;right:16px;z-index:5;width:260px}
+  .side{position:absolute;top:60px;right:16px;z-index:6;width:250px}
   .card{background:rgba(17,23,34,.94);border:1px solid var(--line);border-radius:12px;
     padding:13px;margin-bottom:10px;backdrop-filter:blur(8px)}
   .card h2{font:600 10.5px Inter;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:0 0 9px}
@@ -69,7 +69,20 @@
     margin-bottom:8px;display:flex;justify-content:space-between;gap:8px}
   .vhead span{text-transform:none;letter-spacing:0;font-weight:400;opacity:.8}
   #vcanvas{width:100%;height:234px;display:block;border-radius:8px;background:#0b1118}
-  .cap{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);z-index:6;
+  .logwrap{position:absolute;right:16px;bottom:16px;z-index:5;width:540px;
+    background:rgba(17,23,34,.96);border:1px solid var(--line);border-radius:12px;
+    backdrop-filter:blur(8px);display:flex;flex-direction:column}
+  .loghead{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line)}
+  .loghead h2{font:600 10.5px Inter;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:0;flex:1}
+  .loghead button{padding:5px 10px;min-height:0;font-size:11px;border-radius:6px}
+  #frames{height:210px;overflow-y:auto;padding:9px 12px;
+    font:10.5px/1.62 var(--mono);white-space:pre-wrap;word-break:break-all}
+  #frames .t{color:#55606f}
+  #frames .tx{color:#4da3ff}
+  #frames .rx{color:#4fd37a}
+  #frames .er{color:#ff6b60}
+  #frames .nb{color:#8995a8}
+  .cap{position:absolute;bottom:18px;left:40%;transform:translateX(-50%);z-index:6;
     background:rgba(5,8,13,.93);border:1px solid var(--line);border-radius:11px;
     padding:11px 18px;font:600 14px Inter;max-width:520px;text-align:center;
     opacity:0;transition:opacity .4s;pointer-events:none}
@@ -136,9 +149,18 @@
   </div>
 </div>
 
+<div class="logwrap">
+  <div class="loghead">
+    <h2>Every frame, both directions</h2>
+    <button id="pause">Pause</button>
+    <button id="wipe">Clear</button>
+  </div>
+  <div id="frames"></div>
+</div>
+
 <div class="cap" id="cap"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
-<script type="module" src="./demo.js?v=8"></script>
+<script type="module" src="./demo.js?v=9"></script>
 </body>
 </html>
