@@ -109,7 +109,10 @@ export async function intake(report, reporter) {
   }
 
   // 5. A lone manual report is recorded but warns nobody until confirmed.
-  const confidence = CONFIG.baseConfidence[kind] ?? CONFIG.baseConfidence.manual;
+  let confidence = CONFIG.baseConfidence[kind] ?? CONFIG.baseConfidence.manual;
+  // A report from a position we have not refreshed recently is still worth
+  // sending, but it is worth a little less.
+  if (report.stale) confidence = Math.max(0.1, confidence - CONFIG.staleReportConfidencePenalty);
   const hazard = {
     hazardId: id('hz_'), cell, kind, lat, lon,
     heading: heading ?? null,

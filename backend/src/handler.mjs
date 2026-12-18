@@ -189,6 +189,10 @@ async function onPing(event, connId, conn, m) {
     radiusM,
     lang: conn.lang
   });
+  await store.rememberLastPosition(conn.sid, {
+    lat: m.lat, lon: m.lon, heading, speed: m.speed, cell,
+    vehicleClass: m.vehicleClass, lang: conn.lang
+  });
 
   // Anything we already warned this vehicle about that is now behind it, or
   // whose traffic has resumed, gets cleared. A driver must stop being warned
@@ -259,8 +263,27 @@ async function onHazard(event, connId, conn, m) {
     return ok();
   }
 
-  const reporter = await store.getPosition(connId);
-  if (!reporter) { await send(event, connId, err('NO_POSITION', 'send a ping first', true)); return ok(); }
+  // The live position expires after 60 s. If it has, fall back to the last one
+  // this session reported: a crash after a signal gap must still get through.
+  // Only a session that has never pinged at all is rejected.
+  let reporter = await store.getPosition(connId);
+  let staleReport = false;
+  if (!reporter) {
+    reporter = await store.lastKnownPosition(conn.sid);
+    if (!reporter) {
+      await send(event, connId, err('NO_POSITION', 'send a ping first', true));
+      return ok();
+    }
+    const age = Date.now() - reporter.updatedAt;
+    if (age > CONFIG.staleReportMaxAgeMs && m.kind !== 'crash') {
+      // Beyond this the vehicle could be anywhere, so only a crash - which
+      // carries its own coordinates and is self-evidently serious - still counts.
+      await send(event, connId, err('STALE_POSITION', 'position too old to report from', true));
+      return ok();
+    }
+    staleReport = true;
+    console.log(JSON.stringify({ evt: 'stale_report', kind: m.kind, ageMs: age }));
+  }
 
   // Idempotency. A resend with the same id is the GPS-confirmation stage, not
   // a second event, so it may proceed but must not create a second hazard.
@@ -277,7 +300,7 @@ async function onHazard(event, connId, conn, m) {
   const heading = await store.stableHeading(conn.sid, m.heading ?? reporter.heading);
 
   const result = await hz.intake(
-    { ...m, heading, sim: conn.role === 'sim' },
+    { ...m, heading, sim: conn.role === 'sim', stale: staleReport },
     { ...reporter, sid: conn.sid }
   );
 

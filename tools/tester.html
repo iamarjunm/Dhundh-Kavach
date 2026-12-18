@@ -114,7 +114,7 @@
 
 <script>
 const $ = id => document.getElementById(id);
-let lead = null, follow = null, driving = null, audioReady = false;
+let lead = null, follow = null, driving = null, keepalive = null, audioReady = false;
 let pings = 0, alerts = 0, hazardAt = 0;
 let leadX = 0, followX = 0;
 const M = 1 / 111320;
@@ -215,6 +215,9 @@ $('connect').onclick = async () => {
     follow = await connect('driver', $('lang').value, 'follow');
     await new Promise(r => setTimeout(r, 1200));
     sendPings();
+    // Positions expire after 60 s, so keep them fresh while idle. Without this
+    // the hazard buttons fail with NO_POSITION after a minute of sitting there.
+    keepalive = setInterval(() => { if (!driving) sendPings(); }, 20000);
     ['drive','disconnect','brake','crash','manual'].forEach(b => $(b).disabled = false);
     render();
   } catch (e) { log('er', 'connect failed: ' + e.message); $('connect').disabled = false; }
@@ -252,6 +255,7 @@ $('manual').onclick = () => hazard({ kind:'manual', manualKind:'object' });
 $('clearlog').onclick = () => $('log').textContent = '';
 $('disconnect').onclick = () => {
   if (driving) { clearInterval(driving); driving = null; $('drive').textContent = 'Start driving'; }
+  if (keepalive) { clearInterval(keepalive); keepalive = null; }
   [lead, follow].forEach(w => w && w.close());
   ['drive','disconnect','brake','crash','manual'].forEach(b => $(b).disabled = true);
   $('connect').disabled = false;

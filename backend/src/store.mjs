@@ -87,6 +87,44 @@ export async function getPosition(connId) {
   };
 }
 
+// A longer-lived fallback, keyed by session rather than connection.
+// Positions expire after 60 s, which is right for "who is nearby" but wrong for
+// "may this vehicle report". A phone that loses signal in a tunnel and then
+// detects a crash must still be able to report it: that is the single most
+// important event the system will ever see.
+const LASTPOS = sid => `sid:lastpos:${sid}`;
+
+export async function rememberLastPosition(sid, pos) {
+  const r = redis();
+  const p = r.pipeline();
+  p.hset(LASTPOS(sid), {
+    lat: pos.lat, lon: pos.lon,
+    heading: pos.heading == null ? '' : pos.heading,
+    speed: pos.speed, cell: pos.cell,
+    vehicleClass: pos.vehicleClass || 'car',
+    lang: pos.lang || 'en',
+    updatedAt: Date.now()
+  });
+  p.expire(LASTPOS(sid), CONFIG.lastPositionTtlSec);
+  await p.exec();
+}
+
+export async function lastKnownPosition(sid) {
+  const m = await redis().hgetall(LASTPOS(sid));
+  if (!m || !m.updatedAt) return null;
+  return {
+    sid,
+    lat: Number(m.lat), lon: Number(m.lon),
+    heading: m.heading === '' ? null : Number(m.heading),
+    speed: Number(m.speed), cell: m.cell,
+    vehicleClass: m.vehicleClass || 'car',
+    lang: m.lang || 'en',
+    radiusM: Infinity,
+    updatedAt: Number(m.updatedAt),
+    stale: true
+  };
+}
+
 export async function removePosition(connId) {
   const r = redis();
   await r.pipeline().zrem(GEO_KEY, connId).del(META(connId)).exec();

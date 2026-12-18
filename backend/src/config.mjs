@@ -33,6 +33,9 @@ export const CONFIG = {
   maxJumpMs: 60,              // m/s; faster than this between fixes = implausible
   reportMaxDistanceM: 100,    // reporter must be near the hazard it reports
   positionTtlSec: 60,
+  lastPositionTtlSec: 900,    // a vehicle may still report after a signal gap
+  staleReportMaxAgeMs: 120000, // but not from a position this old
+  staleReportConfidencePenalty: 0.2,
   hazardTtlSec: 600,
   connectionTtlSec: 7800,
 
@@ -157,7 +160,8 @@ export function clientConfig(fog, visibilityM = null) {
   }
   // Internal-only keys are not sent to clients.
   const { sameVehicleRadiusM, hazardMergeRadiusM, maxNewHazardsPerCell, cascadeWindowMs,
-          maxJumpMs, reportMaxDistanceM, positionTtlSec, hazardTtlSec, connectionTtlSec,
+          maxJumpMs, reportMaxDistanceM, positionTtlSec, lastPositionTtlSec,
+          staleReportMaxAgeMs, staleReportConfidencePenalty, hazardTtlSec, connectionTtlSec,
           baselineWindowSec, baselineSlowKmh, baselineDifferentialKmh, distanceBuckets,
           assumedReactionS, marginCritical, marginWarning, targetMargin,
           timeToHazardCriticalS, timeToHazardWarningS, visibilityMargin, defaultRoadLimitKmh,
