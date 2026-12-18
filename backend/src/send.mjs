@@ -2,6 +2,7 @@ import { ApiGatewayManagementApiClient, PostToConnectionCommand }
   from '@aws-sdk/client-apigatewaymanagementapi';
 import * as store from './store.mjs';
 import * as ddb from './ddb.mjs';
+import { CONFIG } from './config.mjs';
 
 let api = null;
 function client(event) {
@@ -26,7 +27,7 @@ export async function send(event, connId, payload) {
       return false;
     }
     if (e.$metadata?.httpStatusCode === 429) {
-      await new Promise(r => setTimeout(r, 50));
+      await new Promise(r => setTimeout(r, CONFIG.retryAfterThrottleMs));
       try {
         await client(event).send(new PostToConnectionCommand({
           ConnectionId: connId, Data: Buffer.from(JSON.stringify(payload))
@@ -42,7 +43,7 @@ export async function send(event, connId, payload) {
 // Fan out in parallel. One slow connection must never delay the rest:
 // the 200th car cannot wait for the first 199.
 export async function sendMany(event, items) {
-  const CHUNK = 100;
+  const CHUNK = CONFIG.fanoutChunk;
   let delivered = 0;
   for (let i = 0; i < items.length; i += CHUNK) {
     const batch = items.slice(i, i + CHUNK);

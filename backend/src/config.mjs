@@ -39,8 +39,41 @@ export const CONFIG = {
   // Baseline suppression (edge case register, section 2)
   baselineWindowSec: 900,
   baselineSlowKmh: 25,        // cell baseline below this = plaza/congestion, suppress
-  baselineDifferentialKmh: 25 // reporter must be this far below the cell median
+  baselineDifferentialKmh: 25, // reporter must be this far below the cell median
+
+  // Geometry
+  aheadToleranceDeg: 50,      // wider than headingTolerance: allows for curves
+  headingHistory: 5,          // fixes averaged for a stable heading
+  headingHistoryTtlSec: 300,
+
+  // Confidence
+  baseConfidence: { brake: 0.50, crash: 0.90, stopped: 0.80, manual: 0.30 },
+  confidenceGpsBonus: 0.25,
+  confidenceOnMergeConfirmed: 0.25,
+  confidenceOnMergeUnconfirmed: 0.15,
+  confidenceOnReaction: 0.05,
+  confidenceAlertFloor: 0.50, // below this a hazard is held, not broadcast
+  duplicatePhoneWindowMs: 1500,
+
+  // Delivery
+  fanoutChunk: 100,
+  retryAfterThrottleMs: 50,
+  eventDedupTtlSec: 900,
+
+  // Redis client
+  redisConnectTimeoutMs: 1500,
+  redisKeepAliveMs: 30000,
+  redisMaxRetriesPerRequest: 2
 };
+
+// Any numeric key can be overridden at deploy time with DK_<KEY>, so thresholds
+// can be retuned without a code change.
+for (const k of Object.keys(CONFIG)) {
+  const v = process.env[`DK_${k.replace(/([A-Z])/g, '_$1').toUpperCase()}`];
+  if (v === undefined) continue;
+  if (typeof CONFIG[k] === 'number' && Number.isFinite(Number(v))) CONFIG[k] = Number(v);
+  else if (typeof CONFIG[k] === 'boolean') CONFIG[k] = v === 'true';
+}
 
 export const FOG_OVERRIDES = {
   brakeThresholdMs2: 4.2,
@@ -54,6 +87,11 @@ export function clientConfig(fog) {
   // Internal-only keys are not sent to clients.
   const { sameVehicleRadiusM, hazardMergeRadiusM, maxNewHazardsPerCell, cascadeWindowMs,
           maxJumpMs, reportMaxDistanceM, positionTtlSec, hazardTtlSec, connectionTtlSec,
-          baselineWindowSec, baselineSlowKmh, baselineDifferentialKmh, distanceBuckets, ...pub } = c;
+          baselineWindowSec, baselineSlowKmh, baselineDifferentialKmh, distanceBuckets,
+          aheadToleranceDeg, headingHistory, headingHistoryTtlSec, baseConfidence,
+          confidenceGpsBonus, confidenceOnMergeConfirmed, confidenceOnMergeUnconfirmed,
+          confidenceOnReaction, confidenceAlertFloor, duplicatePhoneWindowMs,
+          fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
+          redisConnectTimeoutMs, redisKeepAliveMs, redisMaxRetriesPerRequest, ...pub } = c;
   return pub;
 }

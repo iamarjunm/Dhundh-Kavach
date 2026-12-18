@@ -16,10 +16,10 @@ export function redis() {
     port: Number(process.env.REDIS_PORT || 6379),
     lazyConnect: false,
     enableOfflineQueue: true,
-    maxRetriesPerRequest: 2,
-    connectTimeout: 1500,
+    maxRetriesPerRequest: CONFIG.redisMaxRetriesPerRequest,
+    connectTimeout: CONFIG.redisConnectTimeoutMs,
     // Lambda reuses the container; keep the socket alive between invocations.
-    keepAlive: 30000
+    keepAlive: CONFIG.redisKeepAliveMs
   });
   client.on('error', e => console.error('redis error', e.message));
   return client;
@@ -59,8 +59,8 @@ export async function upsertPosition(connId, { sid, lat, lon, heading, speed, ce
   // Keep a short heading history so one bad fix cannot flip the direction test.
   if (heading != null) {
     p.lpush(TRACK(sid), heading);
-    p.ltrim(TRACK(sid), 0, 4);
-    p.expire(TRACK(sid), 300);
+    p.ltrim(TRACK(sid), 0, CONFIG.headingHistory - 1);
+    p.expire(TRACK(sid), CONFIG.headingHistoryTtlSec);
   }
   await p.exec();
 }
@@ -119,7 +119,7 @@ export async function vehiclesNear(lat, lon, radiusM) {
 // carriageway test (edge case register, Road geometry).
 export async function stableHeading(sid, fallback) {
   const r = redis();
-  const vals = (await r.lrange(TRACK(sid), 0, 4)).map(Number).filter(Number.isFinite);
+  const vals = (await r.lrange(TRACK(sid), 0, CONFIG.headingHistory - 1)).map(Number).filter(Number.isFinite);
   if (vals.length < 3) return fallback;
   // Circular median via unit vectors.
   let x = 0, y = 0;

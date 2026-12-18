@@ -6,3 +6,4 @@ dist/
 .env
 voice/out/
 packaged.yaml
+backend/build/

@@ -17,6 +17,7 @@ export async function putConnection(connId, { sid, role, lang }) {
     Item: marshall({
       pk: `CONN#${connId}`, sk: 'META',
       connId, sid, role, lang,
+      ...(role === 'control' ? { gsi1pk: 'CONN#CONTROL', gsi1sk: String(Date.now()) } : {}),
       connectedAt: Date.now(),
       ttl: nowSec() + CONFIG.connectionTtlSec
     })
@@ -57,6 +58,9 @@ export async function putHazard(h) {
     TableName: TABLE,
     Item: marshall({
       pk: `CELL#${h.cell}`, sk: `HAZ#${h.hazardId}`,
+      // Sparse GSI keys: lets the control room list hazards without a scan.
+      gsi1pk: h.sim ? 'HAZARD#SIM' : 'HAZARD#LIVE',
+      gsi1sk: String(h.createdAt ?? Date.now()),
       ...h, ttl: nowSec() + CONFIG.hazardTtlSec
     }, { removeUndefinedValues: true })
   }));
@@ -83,8 +87,10 @@ export async function addReport(cell, hazardId, confidenceDelta) {
     const r = await ddb.send(new UpdateItemCommand({
       TableName: TABLE,
       Key: marshall({ pk: `CELL#${cell}`, sk: `HAZ#${hazardId}` }),
+      // 'ttl' is a DynamoDB reserved keyword, so it must be aliased.
       UpdateExpression: 'SET reports = if_not_exists(reports, :z) + :one, '
-                      + 'confidence = if_not_exists(confidence, :z) + :d, ttl = :t',
+                      + 'confidence = if_not_exists(confidence, :z) + :d, #ttl = :t',
+      ExpressionAttributeNames: { '#ttl': 'ttl' },
       ExpressionAttributeValues: marshall({
         ':one': 1, ':z': 0, ':d': confidenceDelta, ':t': nowSec() + CONFIG.hazardTtlSec
       }),
@@ -113,7 +119,7 @@ export async function seenEvent(clientEventId) {
   try {
     await ddb.send(new PutItemCommand({
       TableName: TABLE,
-      Item: marshall({ pk: `EVT#${clientEventId}`, sk: 'SEEN', ttl: nowSec() + 900 }),
+      Item: marshall({ pk: `EVT#${clientEventId}`, sk: 'SEEN', ttl: nowSec() + CONFIG.eventDedupTtlSec }),
       ConditionExpression: 'attribute_not_exists(pk)'
     }));
     return false;
@@ -121,4 +127,32 @@ export async function seenEvent(clientEventId) {
     if (e.name === 'ConditionalCheckFailedException') return true;
     throw e;
   }
+}
+
+// Control-room feed: every active hazard, by index rather than by scan.
+export async function allActiveHazards(includeSim = false) {
+  const keys = includeSim ? ['HAZARD#LIVE', 'HAZARD#SIM'] : ['HAZARD#LIVE'];
+  const cutoff = nowSec();
+  const res = await Promise.all(keys.map(k =>
+    ddb.send(new QueryCommand({
+      TableName: TABLE, IndexName: 'gsi1',
+      KeyConditionExpression: 'gsi1pk = :p',
+      ExpressionAttributeValues: marshall({ ':p': k }),
+      ScanIndexForward: false
+    })).then(r => (r.Items || []).map(unmarshall)).catch(e => {
+      console.error('allActiveHazards failed', e.message); return [];
+    })
+  ));
+  return res.flat().filter(h => (!h.ttl || h.ttl > cutoff) && !h.cleared);
+}
+
+export async function controlConnections() {
+  try {
+    const r = await ddb.send(new QueryCommand({
+      TableName: TABLE, IndexName: 'gsi1',
+      KeyConditionExpression: 'gsi1pk = :p',
+      ExpressionAttributeValues: marshall({ ':p': 'CONN#CONTROL' })
+    }));
+    return (r.Items || []).map(unmarshall);
+  } catch (e) { console.error('controlConnections failed', e.message); return []; }
 }

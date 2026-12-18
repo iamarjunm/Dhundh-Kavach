@@ -7,10 +7,6 @@ import * as ddb from './ddb.mjs';
 
 const id = p => p + randomBytes(8).toString('hex');
 
-const BASE_CONFIDENCE = {
-  brake: 0.50, crash: 0.90, stopped: 0.80, manual: 0.30
-};
-
 /**
  * Decide whether a report should create or join a hazard, and who to warn.
  * Returns { suppressed, reason } or { hazard, recipients }.
@@ -59,9 +55,10 @@ export async function intake(report, reporter) {
       geo.distanceM(match.lastReportLat ?? match.lat, match.lastReportLon ?? match.lon, lat, lon)
         <= CONFIG.sameVehicleRadiusM &&
       match.lastReporterSid !== reporter.sid &&
-      (Date.now() - (match.lastReportAt ?? 0)) < 1500;
+      (Date.now() - (match.lastReportAt ?? 0)) < CONFIG.duplicatePhoneWindowMs;
 
-    const delta = sameVehicle ? 0 : (gpsConfirmed ? 0.25 : 0.15);
+    const delta = sameVehicle ? 0
+      : (gpsConfirmed ? CONFIG.confidenceOnMergeConfirmed : CONFIG.confidenceOnMergeUnconfirmed);
     const updated = await ddb.addReport(match.cell, match.hazardId, delta);
     const hazard = { ...match, ...(updated || {}), confidence: Math.min(1, (updated?.confidence ?? match.confidence) ) };
     const recipients = await findRecipients(hazard, reporter);
@@ -74,12 +71,12 @@ export async function intake(report, reporter) {
   }
 
   // 5. A lone manual report is recorded but warns nobody until confirmed.
-  const confidence = BASE_CONFIDENCE[kind] ?? 0.3;
+  const confidence = CONFIG.baseConfidence[kind] ?? CONFIG.baseConfidence.manual;
   const hazard = {
     hazardId: id('hz_'), cell, kind, lat, lon,
     heading: heading ?? null,
     manualKind: report.manualKind,
-    confidence: gpsConfirmed ? Math.min(1, confidence + 0.25) : confidence,
+    confidence: gpsConfirmed ? Math.min(1, confidence + CONFIG.confidenceGpsBonus) : confidence,
     reports: 1,
     createdAt: Date.now(),
     lastReporterSid: reporter?.sid,
@@ -87,7 +84,7 @@ export async function intake(report, reporter) {
     sim: !!report.sim
   };
 
-  if (kind === 'manual' && hazard.confidence < 0.5) {
+  if (kind === 'manual' && hazard.confidence < CONFIG.confidenceAlertFloor) {
     // Persist so a second report can confirm it, but send nothing.
     await ddb.putHazard(hazard);
     return { suppressed: true, reason: 'manual_awaiting_confirmation', hazard };
@@ -99,13 +96,14 @@ export async function intake(report, reporter) {
 
 /**
  * Who is behind this hazard, travelling toward it, and should be told?
+ * Pure: takes a vehicle list, so the live path and the simulator share it.
  */
-export async function findRecipients(hazard, reporter) {
+export function recipientsFrom(vehicles, hazard, reporter) {
   const radius = CONFIG.alertRadiusM;
-  const near = await store.vehiclesNear(hazard.lat, hazard.lon, radius);
   const out = [];
 
-  for (const v of near) {
+  for (const v of vehicles) {
+    if (v.hasApp === false) continue; // simulator: traffic, not a user
     // Never alert the reporting vehicle, or anything close enough to be the
     // same vehicle (passenger's phone).
     if (reporter && v.connId === reporter.connId) continue;
@@ -116,13 +114,14 @@ export async function findRecipients(hazard, reporter) {
     if (!geo.sameDirection(v.heading, hazard.heading, CONFIG.headingToleranceDeg)) continue;
     // ...and the hazard must be in front of them. This also drops anyone who
     // has already driven past it.
-    if (!geo.isAhead(v.lat, v.lon, v.heading, hazard.lat, hazard.lon, 50)) continue;
+    if (!geo.isAhead(v.lat, v.lon, v.heading, hazard.lat, hazard.lon, CONFIG.aheadToleranceDeg)) continue;
 
     const distanceM = Math.round(geo.distanceM(v.lat, v.lon, hazard.lat, hazard.lon));
     if (distanceM > radius) continue;
 
     out.push({
       connId: v.connId,
+      vid: v.vid,
       sid: v.sid,
       distanceM,
       bearingDeg: Number(geo.bearingDeg(v.lat, v.lon, hazard.lat, hazard.lon).toFixed(1)),
@@ -131,6 +130,12 @@ export async function findRecipients(hazard, reporter) {
     });
   }
   return out;
+}
+
+// Live path: pull the nearby vehicles out of Redis, then apply the same rules.
+export async function findRecipients(hazard, reporter) {
+  const near = await store.vehiclesNear(hazard.lat, hazard.lon, CONFIG.alertRadiusM);
+  return recipientsFrom(near, hazard, reporter);
 }
 
 export function clipKeyFor(kind, manualKind, bucket) {
@@ -155,7 +160,7 @@ export function alertFrame(hazard, r) {
     distanceBucket: r.bucket,
     clipKey: clipKeyFor(hazard.kind, hazard.manualKind, r.bucket),
     bearingDeg: r.bearingDeg,
-    confidence: Number((hazard.confidence ?? 0.5).toFixed(2)),
+    confidence: Number((hazard.confidence ?? CONFIG.confidenceAlertFloor).toFixed(2)),
     reports: hazard.reports ?? 1,
     lat: hazard.lat, lon: hazard.lon,
     ts: Date.now()

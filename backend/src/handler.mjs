@@ -49,16 +49,13 @@ async function onConnect(event, connId) {
   // Newest connection per sid wins, so two tabs cannot split a phone's alerts.
   const stale = await ddb.claimSession(sid, connId);
   if (stale) {
-    await send(event, connId, { type: 'noop' }); // ensure endpoint is warm
     await Promise.allSettled([store.removePosition(stale), ddb.deleteConnection(stale)]);
   }
 
-  await send(event, connId, {
-    type: 'connected',
-    sid,
-    serverTime: Date.now(),
-    config: clientConfig(CONFIG.fogMode)
-  });
+  // The `connected` frame is NOT sent here. API Gateway will not accept a
+  // PostToConnection until $connect has returned 200, so the client sends
+  // {"type":"hello"} on open and we answer that. One extra round trip at
+  // connect time only; nothing on the warning path.
   return ok();
 }
 
@@ -80,6 +77,15 @@ async function onMessage(event, connId) {
     case 'hazard':   return onHazard(event, connId, conn, msg);
     case 'reaction': return onReaction(event, connId, conn, msg);
     case 'ack':      return onAck(conn, msg);
+    case 'simTick':  return onSimTick(event, connId, conn, msg);
+    case 'hello':
+      await send(event, connId, {
+        type: 'connected',
+        sid: conn.sid,
+        serverTime: Date.now(),
+        config: clientConfig(CONFIG.fogMode)
+      });
+      return ok();
     case 'hb':       await send(event, connId, { type: 'pong', ts: Date.now() }); return ok();
     default:
       await send(event, connId, err('UNKNOWN_TYPE', `unknown type ${msg.type}`));
@@ -120,7 +126,7 @@ async function onPing(event, connId, conn, m) {
     const hazards = await ddb.activeHazardsInCells(geo.neighbourCells(m.lat, m.lon));
     const ahead = hazards.filter(h =>
       geo.sameDirection(h.heading, heading, CONFIG.headingToleranceDeg) &&
-      geo.isAhead(m.lat, m.lon, heading, h.lat, h.lon, 50)
+      geo.isAhead(m.lat, m.lon, heading, h.lat, h.lon, CONFIG.aheadToleranceDeg)
     );
     const near = await store.vehiclesNear(m.lat, m.lon, CONFIG.alertRadiusM);
     await send(event, connId, {
@@ -128,7 +134,7 @@ async function onPing(event, connId, conn, m) {
       vehiclesAhead: near.filter(v =>
         v.connId !== connId &&
         geo.sameDirection(v.heading, heading, CONFIG.headingToleranceDeg) &&
-        geo.isAhead(m.lat, m.lon, heading, v.lat, v.lon, 50)).length,
+        geo.isAhead(m.lat, m.lon, heading, v.lat, v.lon, CONFIG.aheadToleranceDeg)).length,
       items: ahead.map(h => ({
         hazardId: h.hazardId, kind: h.kind, lat: h.lat, lon: h.lon, heading: h.heading,
         distanceM: Math.round(geo.distanceM(m.lat, m.lon, h.lat, h.lon)),
@@ -197,7 +203,7 @@ async function onHazard(event, connId, conn, m) {
 // A brake that follows an alert is a reaction, not a new hazard. It raises
 // confidence in the hazard we already warned about.
 async function onReaction(event, connId, conn, m) {
-  if (m.hazardId && m.cell) await ddb.addReport(m.cell, m.hazardId, 0.05);
+  if (m.hazardId && m.cell) await ddb.addReport(m.cell, m.hazardId, CONFIG.confidenceOnReaction);
   console.log(JSON.stringify({ evt: 'reaction', hazardId: m.hazardId }));
   return ok();
 }
@@ -207,5 +213,59 @@ async function onAck(conn, m) {
     evt: 'ack', alertId: m.alertId, hazardId: m.hazardId,
     played: m.played !== false, latencyMs: m.playedAt ? Date.now() - m.playedAt : null
   }));
+  return ok();
+}
+
+// --- simulator -------------------------------------------------------------
+// The simulator drives many virtual vehicles over ONE connection. It sends the
+// whole fleet each tick, so the backend keeps no state between ticks: no Redis
+// write, no DynamoDB write, nothing to clean up, and no cost per virtual car.
+async function onSimTick(event, connId, conn, m) {
+  if (conn.role !== 'sim') {
+    await send(event, connId, err('WRONG_ROLE', 'simTick requires role=sim'));
+    return ok();
+  }
+  const t0 = Date.now();
+  const vehicles = (m.vehicles || [])
+    .filter(v => Number.isFinite(v.lat) && Number.isFinite(v.lon))
+    .map(v => ({
+      connId: `sim:${v.vid}`, vid: v.vid, sid: `sim:${v.vid}`,
+      lat: v.lat, lon: v.lon,
+      heading: v.heading ?? null,
+      speed: v.speed ?? 0,
+      hasApp: v.hasApp !== false,
+      vehicleClass: v.vehicleClass || 'car'
+    }));
+
+  const byVid = new Map(vehicles.map(v => [v.vid, v]));
+  const alerts = [];
+
+  for (const h of (m.hazards || [])) {
+    const src = byVid.get(h.vid);
+    if (!src) continue;
+    const base = CONFIG.baseConfidence[h.kind] ?? CONFIG.baseConfidence.manual;
+    const hazard = {
+      hazardId: `sim_${m.runId}_${h.vid}_${m.t}`,
+      kind: h.kind,
+      lat: src.lat, lon: src.lon, heading: src.heading,
+      manualKind: h.manualKind,
+      confidence: h.gpsConfirmed ? Math.min(1, base + CONFIG.confidenceGpsBonus) : base,
+      reports: 1
+    };
+    for (const r of hz.recipientsFrom(vehicles, hazard, src)) {
+      const { type, ...rest } = hz.alertFrame(hazard, r);
+      alerts.push({ vid: r.vid, ...rest });
+    }
+  }
+
+  // No reply for a quiet tick.
+  if (alerts.length) {
+    await send(event, connId, {
+      type: 'simAlerts',
+      runId: m.runId, t: m.t,
+      serverLatencyMs: Date.now() - t0,
+      alerts
+    });
+  }
   return ok();
 }
