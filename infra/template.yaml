@@ -296,6 +296,43 @@ Resources:
           Type: HttpApi
           Properties: { Path: /fog, Method: GET }
 
+  # Log retention is applied to the group Lambda creates implicitly, so it
+  # cannot be declared here without a resource-exists conflict:
+  #   aws logs put-retention-policy \
+  #     --log-group-name /aws/lambda/dhundh-kavach-ws --retention-in-days 14
+  # Without it logs accumulate for ever and are charged for storage.
+
+  # This account is capped at 10 concurrent executions, so throttling is the
+  # first thing that will go wrong under load, and it is invisible from the
+  # client beyond a dropped frame.
+  ThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Lambda is being throttled, so alerts are being dropped
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions: [{ Name: FunctionName, Value: !Ref WsFunction }]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  ErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Lambda is erroring on the warning path
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{ Name: FunctionName, Value: !Ref WsFunction }]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
 Outputs:
   HttpUrl:
     Description: REST surface, health and config

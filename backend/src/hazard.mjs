@@ -11,6 +11,9 @@ import * as road from './road.mjs';
 
 const id = p => p + randomBytes(8).toString('hex');
 
+// A hazard can only get worse, never better. Ordered least to most severe.
+const SEVERITY = { manual: 1, brake: 2, stopped: 3, crash: 4 };
+
 /**
  * Decide whether a report should create or join a hazard, and who to warn.
  * Returns { suppressed, reason } or { hazard, recipients }.
@@ -73,7 +76,21 @@ export async function intake(report, reporter) {
     const delta = sameVehicle ? 0
       : (gpsConfirmed ? CONFIG.confidenceOnMergeConfirmed : CONFIG.confidenceOnMergeUnconfirmed);
     const updated = await ddb.addReport(match.cell, match.hazardId, delta);
-    const hazard = { ...match, ...(updated || {}), confidence: Math.min(1, (updated?.confidence ?? match.confidence) ) };
+    let hazard = { ...match, ...(updated || {}), confidence: Math.min(1, (updated?.confidence ?? match.confidence) ) };
+
+    // Severity only ever rises. A crash reported where someone had merely
+    // braked is a crash: keeping the original kind would leave everyone behind
+    // under-warned about a stopped obstacle.
+    if (SEVERITY[kind] > SEVERITY[hazard.kind]) {
+      hazard = {
+        ...hazard,
+        kind,
+        manualKind: kind === 'manual' ? report.manualKind : undefined,
+        confidence: Math.max(hazard.confidence, CONFIG.baseConfidence[kind] ?? hazard.confidence),
+        escalatedFrom: match.kind
+      };
+      await ddb.putHazard(hazard);
+    }
 
     // Merging must not smuggle an unconfirmed hazard past the alert floor: a
     // manual report joining a held hazard still warns nobody until their
