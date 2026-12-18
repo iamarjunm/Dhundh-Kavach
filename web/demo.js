@@ -1,4 +1,4 @@
-import { createVision } from './vision.js?v=1';
+import { createVision, densify } from './vision.js?v=2';
 // Live demo: real road, real map, real backend.
 // Vehicles drive the actual Yamuna Expressway alignment from OpenStreetMap.
 // The lead reports a hazard to AWS; the alert that comes back drives the
@@ -208,6 +208,8 @@ async function run() {
   const jitter = (Math.random() - 0.5) * 0.12;
   const pts = road.points.map(([la, lo]) => [la + jitter, lo + jitter]);
   const cum = measure(pts), total = cum.at(-1);
+  // OSM spacing is far too coarse to draw a road from inside the car.
+  const densePts = densify(pts, 8);
   $('whoB').textContent = s.cls === 'truck' ? 'Following truck' : 'Following vehicle';
   $('veil').style.opacity = s.vis ? '0.55' : '0';
   $('mV').textContent = s.vis ? s.vis + ' m' : 'clear';
@@ -287,7 +289,7 @@ async function run() {
     } else {
       setSrc('haz', []); setSrc('los', []);
     }
-    vision.draw(pts, { lat:F.lat, lon:F.lon, heading:F.heading },
+    vision.draw(densePts, { lat:F.lat, lon:F.lon, heading:F.heading },
       traffic.length ? traffic : [{ lat:L.lat, lon:L.lon, cls:'car' }],
       step >= 6 ? { lat: hazardAt?.lat ?? L.lat, lon: hazardAt?.lon ?? L.lon } : null,
       s.vis);

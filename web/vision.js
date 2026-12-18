@@ -22,6 +22,29 @@ export function toDriver(east, north, headingDeg) {
            y: east * Math.sin(h) + north * Math.cos(h) };
 }
 
+/**
+ * Resample a polyline at a fixed spacing.
+ * OSM gives a road as a handful of points - this stretch averages one every
+ * 230 metres, and up to 568 - which is plenty to draw a line on a map and far
+ * too coarse for a view from inside the car: within a 250 m sight line there
+ * is often not a single point to draw.
+ */
+export function densify(points, stepM = 8) {
+  if (points.length < 2) return points;
+  const out = [points[0]];
+  for (let i = 1; i < points.length; i++) {
+    const [la1, lo1] = points[i - 1], [la2, lo2] = points[i];
+    const east = rad(lo2 - lo1) * R * Math.cos(rad(la1));
+    const north = rad(la2 - la1) * R;
+    const d = Math.hypot(east, north);
+    const n = Math.max(1, Math.round(d / stepM));
+    for (let k = 1; k <= n; k++) {
+      out.push([la1 + (la2 - la1) * (k / n), lo1 + (lo2 - lo1) * (k / n)]);
+    }
+  }
+  return out;
+}
+
 export function createVision(canvas) {
   const ctx = canvas.getContext('2d');
   const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -67,9 +90,12 @@ export function createVision(canvas) {
       // The road, from OSM geometry, in the driver's frame.
       const pts = [];
       for (const [la, lo] of road) {
+        // Cheap reject before the trigonometry: a dense road is thousands of
+        // points and only the few hundred metres ahead matter.
+        if (Math.abs(la - me.lat) > 0.02 || Math.abs(lo - me.lon) > 0.02) continue;
         const l = toLocal(me.lat, me.lon, la, lo);
         const d = toDriver(l.east, l.north, me.heading);
-        if (d.y > 2 && d.y < 1400) pts.push(d);
+        if (d.y > 2 && d.y < 1200 && Math.abs(d.x) < 120) pts.push(d);
       }
       pts.sort((a, b) => a.y - b.y);
 
