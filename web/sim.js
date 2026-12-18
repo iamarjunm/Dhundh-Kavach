@@ -208,3 +208,82 @@ export function alertSchedule(cars, opts) {
   }
   return m;
 }
+
+/**
+ * A simulation you can step, rather than run to completion.
+ * The live page needs this: it steps the road forward, sends the fleet to the
+ * real backend, and applies whatever alerts come back - so the vehicles react
+ * to AWS, not to a local guess.
+ */
+export function createSim(opts, useAlerts) {
+  const cars = buildFleet(opts);
+  const visibility = opts.visibilityM;
+  const brakeStart = 1.0;
+  let t = 0, collisions = 0;
+
+  return {
+    cars, get t() { return t; }, get collisions() { return collisions; },
+
+    /** Mark a vehicle as warned. Called when the backend says so. */
+    alert(id) {
+      const c = cars[id];
+      if (c && c.alertedAt == null && !c.crashed) {
+        c.alertedAt = t;
+        c.gentleAt = t + c.reaction;
+      }
+    },
+
+    step(dt) {
+      for (const c of cars) {
+        if (c.crashed) continue;
+        if (c.id === 0) {
+          if (t >= brakeStart) { c.braking = true; c.brakeMode = 'hard'; }
+        } else {
+          const ahead = cars[c.id - 1];
+          const gap = ahead.x - c.x - ahead.len;
+          if (c.sawAhead === null && gap <= visibility && ahead.v < ahead.v0 - 1) {
+            c.sawAhead = t;
+            const primed = c.alertedAt != null;
+            const delay = c.reaction * (primed ? PRIMED_REACTION_FACTOR : 1);
+            if (ahead.brakeMode === 'hard') c.hardAt = t + delay;
+            else c.gentleAt = Math.min(c.gentleAt ?? Infinity, t + delay);
+          }
+          if (c.sawAhead !== null && ahead.brakeMode === 'hard' && c.hardAt == null) {
+            const primed = c.alertedAt != null;
+            c.hardAt = t + c.reaction * (primed ? PRIMED_REACTION_FACTOR : 1);
+          }
+          if (c.gentleAt != null && t >= c.gentleAt && !c.braking) { c.braking = true; c.brakeMode = 'gentle'; }
+          if (c.hardAt != null && t >= c.hardAt) { c.braking = true; c.brakeMode = 'hard'; }
+        }
+        if (c.braking) {
+          if (c.brakeMode === 'hard') c.v = Math.max(0, c.v - c.decel * dt);
+          else c.v = Math.max(c.v0 * GENTLE_TARGET_FRACTION, c.v - c.gentle * dt);
+        }
+        c.x += c.v * dt;
+      }
+      for (let i = 1; i < cars.length; i++) {
+        const c = cars[i], ahead = cars[i - 1];
+        if (c.crashed) continue;
+        if (ahead.x - c.x - ahead.len <= 0) {
+          c.crashed = true; c.v = 0; c.x = ahead.x - ahead.len;
+          if (!ahead.crashed) { ahead.crashed = true; ahead.v = 0; }
+          collisions++;
+        }
+      }
+      t += dt;
+      return t;
+    },
+
+    /** The fleet as the backend's simTick wants it. */
+    fleetFor(lat, lon) {
+      const M = 1 / 111320;
+      return cars.filter(c => !c.crashed || true).map(c => ({
+        vid: `c${String(c.id).padStart(2, '0')}`,
+        lat: lat + c.x * M, lon,
+        heading: 0, speed: c.v,
+        hasApp: c.hasApp,
+        vehicleClass: c.cls
+      }));
+    }
+  };
+}

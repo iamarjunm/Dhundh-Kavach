@@ -55,7 +55,7 @@
 <body>
 <div class="wrap">
   <h1>Fog pile-up simulator</h1>
-  <div class="sub">The same road twice. Identical seed, identical drivers, identical physics. The only difference is whether the warning is acted on.</div>
+  <div class="sub">The same road twice. Identical seed, identical drivers, identical physics. The only difference is whether the warning is acted on &mdash; and the warnings come from the live AWS backend, not from this page.</div>
 
   <div class="panel">
     <h2>Set up the road</h2>
@@ -68,8 +68,16 @@
       <div><label>Vehicles with the app <b id="lAdo">100%</b></label><input id="ado" type="range" min="0" max="100" value="100"></div>
       <div><label>Seed <b id="lSeed">42</b></label><input id="seed" type="range" min="1" max="200" value="42"></div>
     </div>
+    <div style="margin-top:14px">
+      <label>Backend WebSocket</label>
+      <input id="ws" type="text"
+        style="width:100%;background:#0d1117;border:1px solid var(--line);color:var(--ink);
+               border-radius:7px;padding:9px 11px;font:12px var(--mono)"
+        value="wss://ub0me3z3ib.execute-api.ap-southeast-2.amazonaws.com/v1">
+    </div>
     <div class="btns">
-      <button id="run" class="primary">Run both</button>
+      <button id="run" class="primary">Run live against AWS</button>
+      <button id="runlocal">Run offline</button>
       <button id="replay" disabled>Replay</button>
       <span class="clock" id="clock" style="align-self:center"></span>
     </div>
@@ -91,12 +99,25 @@
       <span><span class="sw" style="background:#2f3a49;border:1px solid #4a5668"></span>no app</span>
     </div>
     <div class="stats" id="stats"></div>
+    <div class="panel" style="margin:14px 0 0;background:#0d1117" id="live" hidden>
+      <h2>Live backend</h2>
+      <div class="stats" style="margin:0">
+        <div class="stat"><div class="k">simTick frames sent</div><div class="a" id="mTicks" style="color:var(--ink)">0</div></div>
+        <div class="stat"><div class="k">alerts received</div><div class="a" id="mAlerts" style="color:var(--good)">0</div></div>
+        <div class="stat"><div class="k">backend decision time</div><div class="a" id="mLat" style="color:var(--ink)">–</div></div>
+        <div class="stat"><div class="k">first alert at</div><div class="a" id="mFirst" style="color:var(--accent)">–</div></div>
+      </div>
+      <div id="alog" style="margin-top:12px;max-height:150px;overflow-y:auto;background:#0b0e13;
+        border:1px solid var(--line);border-radius:7px;padding:9px;font:11px/1.65 var(--mono);color:var(--dim)"></div>
+    </div>
     <div class="note" id="note" hidden></div>
   </div>
 </div>
 
 <script type="module">
-import { simulate, buildFleet, alertSchedule } from './sim.js';
+// Cache-busted: browsers cache ES modules hard, and a stale sim.js shows up
+// as a missing export rather than as old code.
+import { createSim } from './sim.js?v=4';
 
 const $ = id => document.getElementById(id);
 const opts = () => ({
@@ -158,27 +179,129 @@ function stat(k, av, bv, better) {
   </div></div>`;
 }
 
-$('run').onclick = () => {
+let stopFlag = false;
+
+function alog(msg) {
+  const el = $('alog');
+  el.insertAdjacentHTML('beforeend', msg + '\n');
+  el.scrollTop = el.scrollHeight;
+}
+
+function connectSim() {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(`${$('ws').value.trim()}?sid=${crypto.randomUUID()}&role=sim&lang=hi&pv=1`);
+    ws.onopen = () => { ws.send(JSON.stringify({ type: 'hello' })); res(ws); };
+    ws.onerror = () => rej(new Error('could not reach the backend'));
+    setTimeout(() => rej(new Error('backend connect timed out')), 12000);
+  });
+}
+
+/**
+ * Run A offline (there is nothing to ask the backend: nobody is warned), and
+ * run B live - the fleet goes to AWS every tick and the vehicles react to the
+ * alerts that come back.
+ */
+async function runBoth(live) {
+  stopFlag = false;
+  $('run').disabled = true; $('runlocal').disabled = true;
+  $('live').hidden = !live;
+  $('alog').textContent = ''; $('mTicks').textContent = '0';
+  $('mAlerts').textContent = '0'; $('mLat').textContent = '\u2013'; $('mFirst').textContent = '\u2013';
+
   const o = opts(), adoption = +$('ado').value / 100;
-  const base = { ...o, adoption: 1.0 };
+  const LAT = 20 + Math.random() * 40, LON = 77.5;
 
-  // Run A and B share everything: same seed, same drivers, same vehicle mix.
-  // Only whether alerts are acted on differs.
-  const a = simulate(base, false);
-  const fleetB = buildFleet({ ...o, adoption });
-  const b = simulate({ ...o, adoption }, true, alertSchedule(fleetB, {}));
+  const A = createSim({ ...o, adoption: 1.0 }, false);
+  const B = createSim({ ...o, adoption }, true);
 
-  // Mark which vehicles were warned, for the colour.
-  for (const f of b.frames) f.forEach((c, i) => { c.warned = b.cars[i]?.alertedAt != null; });
+  let ws = null, ticks = 0, alerts = 0, firstAlertT = null, lastLat = null;
+  const alerted = new Set();
 
-  const equipped = b.withApp;
-  const better = b.collisions < a.collisions;
+  if (live) {
+    try {
+      ws = await connectSim();
+      ws.onmessage = e => {
+        const m = JSON.parse(e.data);
+        if (m.type !== 'simAlerts') return;
+        lastLat = m.serverLatencyMs;
+        for (const a of m.alerts) {
+          const id = Number(a.vid.slice(1));
+          if (alerted.has(id)) continue;
+          alerted.add(id); alerts++;
+          B.alert(id);
+          if (firstAlertT === null) {
+            firstAlertT = B.t;
+            $('mFirst').textContent = firstAlertT.toFixed(1) + ' s';
+            if (a.clipUrl) new Audio('..' + a.clipUrl).play().catch(() => {});
+          }
+          alog(`t=${B.t.toFixed(1)}s  ${a.vid}  ${a.kind}/${a.urgency}  ${a.distanceM}m  ${a.clipUrl || a.clipKey}`);
+        }
+        $('mAlerts').textContent = String(alerts);
+        $('mLat').textContent = (lastLat ?? 0) + ' ms';
+      };
+      alog('connected to ' + $('ws').value.trim());
+    } catch (err) {
+      alog('BACKEND UNREACHABLE: ' + err.message + ' \u2014 falling back to offline physics');
+      live = false; $('live').hidden = true;
+    }
+  }
+
+  const DT = 0.1, SPEEDUP = 2;          // 0.1 s of road per 50 ms of wall clock
+  const HORIZON = 25;
+  let sentHazard = false;
+
+  const all = [];
+  const minX = -o.gapM * o.count, spanX = Math.max(1, o.gapM * o.count + 600);
+  const carW = Math.max(5, Math.min(14, $('roadA').clientWidth / (o.count * 1.9)));
+
+  const tickEvery = 4;                   // send a simTick every 0.4 s of road
+  let i = 0;
+  await new Promise(done => {
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      if (stopFlag || A.t >= HORIZON) { clearInterval(timer); done(); return; }
+      A.step(DT); B.step(DT);
+
+      if (live && ws && ws.readyState === 1 && i % tickEvery === 0) {
+        const payload = {
+          type: 'simTick', runId: 'live', t: Math.round(B.t * 1000),
+          vehicles: B.fleetFor(LAT, LON)
+        };
+        // The lead vehicle reports its brake once, as a real phone would.
+        if (!sentHazard && B.t >= 1.2) {
+          payload.hazards = [{ vid: 'c00', kind: 'brake', peak: 7.9, durationMs: 640, gpsConfirmed: true }];
+          sentHazard = true;
+          alog(`t=${B.t.toFixed(1)}s  lead vehicle reports a hard brake`);
+        }
+        ws.send(JSON.stringify(payload));
+        ticks++; $('mTicks').textContent = String(ticks);
+      }
+
+      drawFrame($('roadA'), A.cars.map(c => ({ x: c.x, crashed: c.crashed, hasApp: true })), minX, spanX, carW);
+      drawFrame($('roadB'), B.cars.map(c => ({ x: c.x, crashed: c.crashed, hasApp: c.hasApp,
+        warned: c.alertedAt != null })), minX, spanX, carW);
+      $('clock').textContent = `t = ${A.t.toFixed(1)} s`;
+      i++;
+    }, 50 / SPEEDUP);
+  });
+
+  if (ws) try { ws.close(); } catch {}
+  $('clock').textContent = 'run complete';
+  $('run').disabled = false; $('runlocal').disabled = false;
+
+  const better = B.collisions < A.collisions;
+  const warnB = firstAlertT != null
+    ? (B.cars.filter(c => c.sawAhead != null && c.alertedAt != null)
+        .reduce((s, c) => s + Math.max(0, c.sawAhead - c.alertedAt), 0) /
+       Math.max(1, B.cars.filter(c => c.sawAhead != null && c.alertedAt != null).length))
+    : 0;
+  const seeOnly = o.visibilityM / (o.speedKmh / 3.6);
+
   $('stats').innerHTML =
-    stat('Vehicles that crashed', a.collisions, b.collisions, better) +
-    stat('Vehicles with the app', 0, equipped, true) +
-    stat('Warning before the hazard', a.seeOnlyWarningS.toFixed(1) + ' s',
-         (b.avgWarningS > 0 ? b.avgWarningS.toFixed(1) : '0.0') + ' s', b.avgWarningS > a.seeOnlyWarningS) +
-    stat('Alert delay', 'none', '0.95 s', true);
+    stat('Vehicles that crashed', A.collisions, B.collisions, better) +
+    stat('Vehicles with the app', 0, B.cars.filter(c => c.hasApp).length, true) +
+    stat('Warning before the hazard', seeOnly.toFixed(1) + ' s', (warnB || 0).toFixed(1) + ' s', warnB > seeOnly) +
+    stat('Alerts from AWS', 'none', live ? String(alerts) : 'offline', true);
 
   const note = $('note');
   if (!better && adoption < 1) {
@@ -187,18 +310,17 @@ $('run').onclick = () => {
       Early slowing by a few vehicles creates speed differences for traffic that was never warned, which is a real
       concern with partly deployed systems. But this model is not calibrated: at ${o.gapM} m and ${o.speedKmh} km/h a
       following driver needs roughly ${Math.round(o.speedKmh/3.6*1.5 + (o.speedKmh/3.6)**2/(2*7))} m to stop, so some
-      collisions here are unavoidable whatever the warning. Do not quote these partial-adoption numbers.`;
+      collisions here cannot be avoided whatever the warning. Do not quote these partial-adoption numbers.`;
   } else if (!better) {
     note.hidden = false;
     note.innerHTML = `<b>No improvement at these settings.</b> Try a larger following gap: when the gap is smaller
       than the stopping distance, a collision is arithmetically unavoidable no matter how early the warning arrives.`;
-  } else { note.hidden = true; }
+  } else note.hidden = true;
+}
 
-  last = { a, b };
-  $('replay').disabled = false;
-  play(a, b);
-};
-$('replay').onclick = () => last && play(last.a, last.b);
+$('run').onclick = () => runBoth(true);
+$('runlocal').onclick = () => runBoth(false);
+$('replay').disabled = true;
 </script>
 </body>
 </html>

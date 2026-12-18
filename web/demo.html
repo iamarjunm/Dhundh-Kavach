@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dhundh Kavach Live Demo</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+  :root{--bg:#070a0f;--panel:#111722;--line:#20293a;--ink:#e9eff7;--dim:#8995a8;
+    --accent:#4da3ff;--good:#3fb950;--warn:#e3a008;--crit:#f0483e;
+    --mono:ui-monospace,"SF Mono",Menlo,monospace}
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 Inter,system-ui,sans-serif;overflow:hidden}
+  #map{position:absolute;inset:0}
+  .veil{position:absolute;inset:0;pointer-events:none;background:#c8d4e0;opacity:0;transition:opacity .8s}
+
+  .top{position:absolute;top:0;left:0;right:0;z-index:5;display:flex;gap:12px;align-items:center;
+    padding:12px 16px;background:linear-gradient(180deg,rgba(7,10,15,.95),rgba(7,10,15,0))}
+  .top h1{font:700 16px Inter;margin:0}
+  .top .st{font:12px var(--mono);color:var(--dim)}
+  .spacer{flex:1}
+  button{background:#1a2230;border:1px solid var(--line);color:var(--ink);border-radius:9px;
+    padding:10px 16px;font:600 13px Inter;cursor:pointer}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  button.go{background:var(--accent);border-color:var(--accent);color:#04121f}
+  select{background:#1a2230;border:1px solid var(--line);color:var(--ink);
+    border-radius:9px;padding:10px;font:600 13px Inter}
+
+  /* two phones */
+  .phones{position:absolute;bottom:18px;left:16px;z-index:5;display:flex;gap:14px}
+  .phone{width:216px;background:#05080d;border:2px solid #263040;border-radius:22px;
+    padding:10px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
+  .phone .notch{width:56px;height:4px;border-radius:2px;background:#263040;margin:2px auto 9px}
+  .phone .who{font:600 11px Inter;color:var(--dim);text-align:center;margin-bottom:8px;
+    text-transform:uppercase;letter-spacing:.08em}
+  .screen{border-radius:14px;min-height:200px;padding:14px;background:#0b1118;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
+    transition:background .25s}
+  .screen.clear{background:#0b1118}
+  .screen.advisory{background:#4a3708}
+  .screen.warning{background:#7a3410}
+  .screen.critical{background:#8e1710}
+  .screen .big{font:700 46px/1 var(--mono)}
+  .screen .unit{font:700 17px var(--mono);opacity:.85}
+  .screen .what{font:700 14px Inter;margin-top:7px}
+  .screen .say{font:600 12.5px Inter;margin-top:8px;opacity:.95}
+  .screen .ok{font:700 15px Inter;color:var(--good)}
+  .screen .sub{font:11.5px var(--mono);color:var(--dim);margin-top:7px}
+  .screen .spd{font:700 20px var(--mono);margin-top:9px}
+
+  .side{position:absolute;top:60px;right:16px;z-index:5;width:260px}
+  .card{background:rgba(17,23,34,.94);border:1px solid var(--line);border-radius:12px;
+    padding:13px;margin-bottom:10px;backdrop-filter:blur(8px)}
+  .card h2{font:600 10.5px Inter;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:0 0 9px}
+  .kv{display:flex;justify-content:space-between;font:12px var(--mono);padding:3px 0}
+  .kv span:last-child{color:var(--ink);font-weight:600}
+  .kv span:first-child{color:var(--dim)}
+  .feed{font:10.5px/1.7 var(--mono);color:var(--dim);max-height:132px;overflow-y:auto}
+  .feed b{color:var(--accent);font-weight:600}
+  .lg{display:flex;gap:10px;flex-wrap:wrap;font:11px Inter;color:var(--dim);margin-top:4px}
+  .dot{width:10px;height:10px;border-radius:5px;display:inline-block;margin-right:5px;vertical-align:-1px}
+  .cap{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);z-index:6;
+    background:rgba(5,8,13,.93);border:1px solid var(--line);border-radius:11px;
+    padding:11px 18px;font:600 14px Inter;max-width:520px;text-align:center;
+    opacity:0;transition:opacity .4s;pointer-events:none}
+  .cap.on{opacity:1}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="veil" id="veil"></div>
+
+<div class="top">
+  <h1>Dhundh Kavach</h1>
+  <span class="st" id="status">connecting…</span>
+  <span class="spacer"></span>
+  <select id="scenario">
+    <option value="straight">Hard brake on a straight</option>
+    <option value="curve">Hazard around the bend</option>
+    <option value="truck">Truck behind, same distance</option>
+    <option value="fog">Dense fog, 60 m visibility</option>
+    <option value="crash">Brake, then a crash</option>
+  </select>
+  <button id="run" class="go">Run</button>
+  <button id="reset">Reset</button>
+</div>
+
+<div class="side">
+  <div class="card">
+    <h2>Live backend</h2>
+    <div class="kv"><span>region</span><span>ap-southeast-2</span></div>
+    <div class="kv"><span>alerts sent</span><span id="mA">0</span></div>
+    <div class="kv"><span>decision time</span><span id="mL">–</span></div>
+    <div class="kv"><span>visibility</span><span id="mV">–</span></div>
+  </div>
+  <div class="card">
+    <h2>What AWS decided</h2>
+    <div class="feed" id="feed">waiting…</div>
+  </div>
+  <div class="card">
+    <h2>Legend</h2>
+    <div class="lg">
+      <span><i class="dot" style="background:#f0483e"></i>hazard</span>
+      <span><i class="dot" style="background:#4da3ff"></i>warned</span>
+      <span><i class="dot" style="background:#3fb950"></i>clear</span>
+      <span><i class="dot" style="background:#6b7a90"></i>no app</span>
+    </div>
+  </div>
+</div>
+
+<div class="phones">
+  <div class="phone">
+    <div class="notch"></div>
+    <div class="who">Lead vehicle</div>
+    <div class="screen clear" id="pA"><div class="ok">Road clear</div><div class="sub">no hazard ahead</div></div>
+  </div>
+  <div class="phone">
+    <div class="notch"></div>
+    <div class="who" id="whoB">Following vehicle</div>
+    <div class="screen clear" id="pB"><div class="ok">Road clear</div><div class="sub">no hazard ahead</div></div>
+  </div>
+</div>
+
+<div class="cap" id="cap"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/4.7.1/maplibre-gl.min.js"></script>
+<script type="module" src="./demo.js?v=1"></script>
+</body>
+</html>
