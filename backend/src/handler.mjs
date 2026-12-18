@@ -161,7 +161,8 @@ async function onPing(event, connId, conn, m) {
   const cell = geo.cellOf(m.lat, m.lon);
   const heading = m.heading ?? null;
   await store.upsertPosition(connId, {
-    sid: conn.sid, lat: m.lat, lon: m.lon, heading, speed: m.speed, cell
+    sid: conn.sid, lat: m.lat, lon: m.lon, heading, speed: m.speed, cell,
+    vehicleClass: ['car','truck','bus','motorcycle'].includes(m.vehicleClass) ? m.vehicleClass : 'car'
   });
 
   // Anything we already warned this vehicle about that is now behind it, or

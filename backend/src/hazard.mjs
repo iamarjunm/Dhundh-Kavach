@@ -5,6 +5,7 @@ import * as geo from './geo.mjs';
 import * as store from './store.mjs';
 import * as ddb from './ddb.mjs';
 import { resolveLang, clipPath } from './i18n.mjs';
+import * as stop from './stopping.mjs';
 
 const id = p => p + randomBytes(8).toString('hex');
 
@@ -128,6 +129,10 @@ export function recipientsFrom(vehicles, hazard, reporter) {
     const distanceM = Math.round(geo.distanceM(v.lat, v.lon, hazard.lat, hazard.lon));
     if (distanceM > radius) continue;
 
+    // Urgency comes from whether this vehicle can actually stop in the room it
+    // has, not from raw metres: a loaded truck at 90 needs three times the
+    // distance of a car at 50.
+    const cls = v.vehicleClass || 'car';
     out.push({
       connId: v.connId,
       vid: v.vid,
@@ -135,7 +140,10 @@ export function recipientsFrom(vehicles, hazard, reporter) {
       distanceM,
       bearingDeg: Number(geo.bearingDeg(v.lat, v.lon, hazard.lat, hazard.lon).toFixed(1)),
       bucket: geo.bucketFor(distanceM, CONFIG.distanceBuckets),
-      urgency: geo.urgencyFor(distanceM, hazard.kind, hazard.confidence)
+      urgency: stop.urgencyFor(distanceM, v.speed, cls, hazard.kind, hazard.confidence ?? 0.5),
+      marginRatio: Number(stop.stoppingMargin(distanceM, v.speed, cls).toFixed(2)),
+      timeToHazardS: Number(stop.timeToHazardS(distanceM, v.speed).toFixed(1)),
+      advisedSpeedKmh: Math.round(stop.advisedSpeedMs(distanceM, v.speed, cls) * 3.6)
     });
   }
   return out;
@@ -174,6 +182,11 @@ export function alertFrame(hazard, r, lang) {
     lang: L,
     clipUrl: clipPath(L, clipKeyFor(hazard.kind, hazard.manualKind, r.bucket)),
     bearingDeg: r.bearingDeg,
+    // Per-vehicle physics, so the phone can say "ease to 60" rather than
+    // telling every vehicle to slow by the same amount.
+    marginRatio: r.marginRatio,
+    timeToHazardS: r.timeToHazardS,
+    advisedSpeedKmh: r.advisedSpeedKmh,
     confidence: Number((hazard.confidence ?? CONFIG.confidenceAlertFloor).toFixed(2)),
     reports: hazard.reports ?? 1,
     lat: hazard.lat, lon: hazard.lon,

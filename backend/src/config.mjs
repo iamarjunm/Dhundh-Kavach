@@ -41,6 +41,18 @@ export const CONFIG = {
   baselineSlowKmh: 25,        // cell baseline below this = plaza/congestion, suppress
   baselineDifferentialKmh: 25, // reporter must be this far below the cell median
 
+  // Stopping physics. Urgency follows the margin between the room a vehicle
+  // needs and the room it has, not raw metres.
+  // This is a warning system, not an automatic brake. It should fire while the
+  // driver still has tens of seconds, so time-to-hazard leads and the stopping
+  // margin acts as the floor for heavy or fast vehicles.
+  assumedReactionS: 1.5,
+  marginCritical: 1.5,        // this little room is an emergency
+  marginWarning: 3.0,
+  targetMargin: 3.0,
+  timeToHazardCriticalS: 10,
+  timeToHazardWarningS: 20,
+
   // Geometry
   aheadToleranceDeg: 50,      // wider than headingTolerance: allows for curves
   headingHistory: 5,          // fixes averaged for a stable heading
@@ -112,6 +124,8 @@ export function clientConfig(fog) {
   const { sameVehicleRadiusM, hazardMergeRadiusM, maxNewHazardsPerCell, cascadeWindowMs,
           maxJumpMs, reportMaxDistanceM, positionTtlSec, hazardTtlSec, connectionTtlSec,
           baselineWindowSec, baselineSlowKmh, baselineDifferentialKmh, distanceBuckets,
+          assumedReactionS, marginCritical, marginWarning, targetMargin,
+          timeToHazardCriticalS, timeToHazardWarningS,
           aheadToleranceDeg, headingHistory, headingHistoryTtlSec, baseConfidence,
           confidenceGpsBonus, confidenceOnMergeConfirmed, confidenceOnMergeUnconfirmed,
           confidenceOnReaction, confidenceAlertFloor, duplicatePhoneWindowMs,

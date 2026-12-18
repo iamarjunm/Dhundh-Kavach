@@ -40,7 +40,7 @@ const CASCADE = cell => `cell:haz:${cell}`;     // new-hazard counter per cell
 
 // --- positions -------------------------------------------------------------
 
-export async function upsertPosition(connId, { sid, lat, lon, heading, speed, cell }) {
+export async function upsertPosition(connId, { sid, lat, lon, heading, speed, cell, vehicleClass }) {
   const r = redis();
   const now = Date.now();
   const p = r.pipeline();
@@ -48,7 +48,8 @@ export async function upsertPosition(connId, { sid, lat, lon, heading, speed, ce
   p.hset(META(connId), {
     sid, lat, lon,
     heading: heading == null ? '' : heading,
-    speed, cell, updatedAt: now
+    speed, cell, updatedAt: now,
+    vehicleClass: vehicleClass || 'car'
   });
   p.expire(META(connId), CONFIG.positionTtlSec);
   // Rolling speed sample for this cell's baseline.
@@ -76,6 +77,7 @@ export async function getPosition(connId) {
     lat: Number(m.lat), lon: Number(m.lon),
     heading: m.heading === '' ? null : Number(m.heading),
     speed: Number(m.speed), cell: m.cell,
+    vehicleClass: m.vehicleClass || 'car',
     updatedAt: Number(m.updatedAt)
   };
 }
@@ -109,6 +111,7 @@ export async function vehiclesNear(lat, lon, radiusM) {
       heading: m.heading === '' ? null : Number(m.heading),
       speed: Number(m.speed),
       cell: m.cell,
+      vehicleClass: m.vehicleClass || 'car',
       updatedAt: Number(m.updatedAt)
     });
   }
