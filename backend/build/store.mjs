@@ -1,0 +1,163 @@
+// Position + baseline store, backed by Redis.
+// Positions are ephemeral and high-write, which is what Redis is for.
+// Hazards and connections live in DynamoDB (see ddb.mjs) because they must survive.
+
+import Redis from 'ioredis';
+import { CONFIG } from './config.mjs';
+
+let client = null;
+
+export function redis() {
+  if (client) return client;
+  const host = process.env.REDIS_HOST;
+  if (!host) throw new Error('REDIS_HOST not set');
+  client = new Redis({
+    host,
+    port: Number(process.env.REDIS_PORT || 6379),
+    lazyConnect: false,
+    enableOfflineQueue: true,
+    maxRetriesPerRequest: 2,
+    connectTimeout: 1500,
+    // Lambda reuses the container; keep the socket alive between invocations.
+    keepAlive: 30000
+  });
+  client.on('error', e => console.error('redis error', e.message));
+  return client;
+}
+
+const GEO_KEY = 'veh:geo';                      // GEO set of all live vehicles
+const META = id => `veh:meta:${id}`;            // heading/speed/sid per connection
+const BASE = (cell, q) => `cell:spd:${cell}:${q}`; // rolling speed, per cell AND direction
+
+// A 1 km cell holds both carriageways. Averaging across them hides one-way
+// congestion, so the baseline is kept per heading quadrant.
+export function dirQuadrant(heading) {
+  if (heading == null) return 'x';
+  return String(Math.floor(((heading % 360) + 360) % 360 / 90)); // 0..3
+}
+const TRACK = sid => `veh:track:${sid}`;        // recent headings, for stable heading
+const CASCADE = cell => `cell:haz:${cell}`;     // new-hazard counter per cell
+
+// --- positions -------------------------------------------------------------
+
+export async function upsertPosition(connId, { sid, lat, lon, heading, speed, cell }) {
+  const r = redis();
+  const now = Date.now();
+  const p = r.pipeline();
+  p.geoadd(GEO_KEY, lon, lat, connId);
+  p.hset(META(connId), {
+    sid, lat, lon,
+    heading: heading == null ? '' : heading,
+    speed, cell, updatedAt: now
+  });
+  p.expire(META(connId), CONFIG.positionTtlSec);
+  // Rolling speed sample for this cell's baseline.
+  const q = dirQuadrant(heading);
+  p.zadd(BASE(cell, q), now, `${now}:${connId}:${speed}`);
+  p.zremrangebyscore(BASE(cell, q), 0, now - CONFIG.baselineWindowSec * 1000);
+  p.expire(BASE(cell, q), CONFIG.baselineWindowSec);
+  // Keep a short heading history so one bad fix cannot flip the direction test.
+  if (heading != null) {
+    p.lpush(TRACK(sid), heading);
+    p.ltrim(TRACK(sid), 0, 4);
+    p.expire(TRACK(sid), 300);
+  }
+  await p.exec();
+}
+
+// Direct read of one vehicle's own last position. O(1) hash lookup - never use
+// a radius search to find a vehicle you already have the id for.
+export async function getPosition(connId) {
+  const m = await redis().hgetall(META(connId));
+  if (!m || !m.updatedAt) return null;
+  return {
+    connId,
+    sid: m.sid,
+    lat: Number(m.lat), lon: Number(m.lon),
+    heading: m.heading === '' ? null : Number(m.heading),
+    speed: Number(m.speed), cell: m.cell,
+    updatedAt: Number(m.updatedAt)
+  };
+}
+
+export async function removePosition(connId) {
+  const r = redis();
+  await r.pipeline().zrem(GEO_KEY, connId).del(META(connId)).exec();
+}
+
+// Vehicles within radiusM of a point. Redis does the hard part.
+export async function vehiclesNear(lat, lon, radiusM) {
+  const r = redis();
+  const ids = await r.geosearch(GEO_KEY, 'FROMLONLAT', lon, lat, 'BYRADIUS', radiusM, 'm', 'ASC');
+  if (!ids.length) return [];
+  const p = r.pipeline();
+  for (const id of ids) p.hgetall(META(id));
+  const res = await p.exec();
+  const cutoff = Date.now() - CONFIG.positionTtlSec * 1000;
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const [err, m] = res[i];
+    if (err || !m || !m.updatedAt) continue;
+    // TTL in Redis is reliable, but filter on updatedAt anyway: a stale position
+    // is worse than a missing one.
+    if (Number(m.updatedAt) < cutoff) continue;
+    out.push({
+      connId: ids[i],
+      sid: m.sid,
+      lat: Number(m.lat),
+      lon: Number(m.lon),
+      heading: m.heading === '' ? null : Number(m.heading),
+      speed: Number(m.speed),
+      cell: m.cell,
+      updatedAt: Number(m.updatedAt)
+    });
+  }
+  return out;
+}
+
+// Median heading over recent fixes. One bad GPS fix must not flip the
+// carriageway test (edge case register, Road geometry).
+export async function stableHeading(sid, fallback) {
+  const r = redis();
+  const vals = (await r.lrange(TRACK(sid), 0, 4)).map(Number).filter(Number.isFinite);
+  if (vals.length < 3) return fallback;
+  // Circular median via unit vectors.
+  let x = 0, y = 0;
+  for (const h of vals) { const a = h * Math.PI / 180; x += Math.cos(a); y += Math.sin(a); }
+  if (x === 0 && y === 0) return fallback;
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
+// --- baseline (toll plaza / congestion suppression) ------------------------
+
+export async function cellBaselineKmh(cell, heading) {
+  const r = redis();
+  const now = Date.now();
+  const q = dirQuadrant(heading);
+  // Read the vehicle's own quadrant and the two adjacent ones, so a heading
+  // sitting near a quadrant edge is not split across buckets.
+  const qs = q === 'x' ? ['0','1','2','3','x']
+                       : [q, String((Number(q)+1)%4), String((Number(q)+3)%4)];
+  const lists = await Promise.all(
+    qs.map(k => r.zrangebyscore(BASE(cell, k), now - CONFIG.baselineWindowSec * 1000, now))
+  );
+  const rows = lists.flat();
+  if (rows.length < 5) return null; // not enough traffic to know
+  const speeds = rows.map(v => Number(v.split(':')[2]) * 3.6).filter(Number.isFinite).sort((a, b) => a - b);
+  if (!speeds.length) return null;
+  return speeds[Math.floor(speeds.length / 2)];
+}
+
+// --- cascade cap -----------------------------------------------------------
+
+export async function newHazardAllowed(cell) {
+  const r = redis();
+  const key = CASCADE(cell);
+  const n = await r.incr(key);
+  if (n === 1) await r.pexpire(key, CONFIG.cascadeWindowMs);
+  return n <= CONFIG.maxNewHazardsPerCell;
+}
+
+export async function quit() {
+  if (client) { try { await client.quit(); } catch {} client = null; }
+}

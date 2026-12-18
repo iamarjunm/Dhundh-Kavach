@@ -1,0 +1,16 @@
+{
+  "name": "dhundh-kavach-backend",
+  "version": "1.0.0",
+  "description": "Fog pile-up early warning backend",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "ioredis": "^5.4.1"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1193.0",
+    "@aws-sdk/client-dynamodb": "^3.1193.0",
+    "@aws-sdk/client-polly": "^3.1193.0",
+    "@aws-sdk/util-dynamodb": "^3.996.11"
+  }
+}
