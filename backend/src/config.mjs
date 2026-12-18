@@ -100,6 +100,8 @@ export const CONFIG = {
   controlBboxMaxDeg: 1.0,
   fleetPositionPrecision: 4,  // ~11 m, so the control room cannot track a vehicle
 
+  connCacheMs: 20000,         // container-local connection metadata
+
   // Delivery
   fanoutChunk: 100,
   retryAfterThrottleMs: 50,
@@ -162,7 +164,7 @@ export function clientConfig(fog, visibilityM = null) {
           curveRadiusM, aheadToleranceDeg, headingHistory, headingHistoryTtlSec, baseConfidence,
           confidenceGpsBonus, confidenceOnMergeConfirmed, confidenceOnMergeUnconfirmed,
           confidenceOnReaction, confidenceAlertFloor, duplicatePhoneWindowMs,
-          fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
+          connCacheMs, fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
           passSamples, passResumedKmh, uTurnDeltaDeg, turnVarianceDeg, rateLimits,
           activeCellTtlSec, fogTtlSec, fogPollCells, fogRiskWarnAt,
           controlIntervalMsMin, controlIntervalMsMax, controlBboxMaxDeg,

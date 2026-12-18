@@ -41,7 +41,7 @@ const CASCADE = cell => `cell:haz:${cell}`;     // new-hazard counter per cell
 
 // --- positions -------------------------------------------------------------
 
-export async function upsertPosition(connId, { sid, lat, lon, heading, speed, cell, vehicleClass, radiusM }) {
+export async function upsertPosition(connId, { sid, lat, lon, heading, speed, cell, vehicleClass, radiusM, lang }) {
   const r = redis();
   const now = Date.now();
   const p = r.pipeline();
@@ -51,7 +51,8 @@ export async function upsertPosition(connId, { sid, lat, lon, heading, speed, ce
     heading: heading == null ? '' : heading,
     speed, cell, updatedAt: now,
     vehicleClass: vehicleClass || 'car',
-    radiusM: Number.isFinite(radiusM) ? radiusM : ''
+    radiusM: Number.isFinite(radiusM) ? radiusM : '',
+    lang: lang || 'en'
   });
   p.expire(META(connId), CONFIG.positionTtlSec);
   // Rolling speed sample for this cell's baseline.
@@ -81,6 +82,7 @@ export async function getPosition(connId) {
     speed: Number(m.speed), cell: m.cell,
     vehicleClass: m.vehicleClass || 'car',
     radiusM: m.radiusM === '' || m.radiusM == null ? Infinity : Number(m.radiusM),
+    lang: m.lang || 'en',
     updatedAt: Number(m.updatedAt)
   };
 }
@@ -116,6 +118,7 @@ export async function vehiclesNear(lat, lon, radiusM) {
       cell: m.cell,
       vehicleClass: m.vehicleClass || 'car',
       radiusM: m.radiusM === '' || m.radiusM == null ? Infinity : Number(m.radiusM),
+      lang: m.lang || 'en',
       updatedAt: Number(m.updatedAt)
     });
   }
@@ -177,7 +180,38 @@ export async function quit() {
 const ALERTED = connId => `veh:alerted:${connId}`;
 const URGENCY_RANK = { advisory: 1, warning: 2, critical: 3 };
 
-// Returns true if this alert is new information for this connection.
+/**
+ * Which of these recipients this alert is new information for.
+ * One pipelined read and one pipelined write for the whole group: doing it per
+ * recipient put two Redis round trips on the warning path per alerted vehicle.
+ */
+export async function filterFreshAlerts(recipients, hazardId) {
+  if (!recipients.length) return [];
+  const r = redis();
+  const read = r.pipeline();
+  for (const x of recipients) read.hget(ALERTED(x.connId), hazardId);
+  const prev = await read.exec();
+
+  const fresh = [];
+  const write = r.pipeline();
+  for (let i = 0; i < recipients.length; i++) {
+    const x = recipients[i];
+    const [err, val] = prev[i] || [];
+    if (!err && val) {
+      const [pBucket, pUrgency] = String(val).split(':');
+      const closer = Number(x.bucket) < Number(pBucket);
+      const moreUrgent = (URGENCY_RANK[x.urgency] ?? 0) > (URGENCY_RANK[pUrgency] ?? 0);
+      if (!closer && !moreUrgent) continue;
+    }
+    fresh.push(x);
+    write.hset(ALERTED(x.connId), hazardId, `${x.bucket}:${x.urgency}`);
+    write.expire(ALERTED(x.connId), CONFIG.hazardTtlSec);
+  }
+  if (fresh.length) await write.exec();
+  return fresh;
+}
+
+// Single-recipient form, kept for the simulator and for tests.
 export async function shouldAlert(connId, hazardId, bucket, urgency) {
   const r = redis();
   const field = hazardId;
@@ -320,4 +354,105 @@ export async function getCellFog(cell) {
 export function cellCentre(cell) {
   const [la, lo] = cell.split(':').map(Number);
   return { lat: (la + 0.5) / 100, lon: (lo + 0.5) / 100 };
+}
+
+// --- hazard read cache ------------------------------------------------------
+// Hazards are read far more often than they are written: every ping that has
+// been alerted reads them, and every report reads them to decide whether to
+// merge. Reading nine DynamoDB cells each time put nine queries on paths that
+// run constantly. DynamoDB stays the durable record; this is the read path.
+
+const HAZ = cell => `haz:cell:${cell}`;
+
+export async function cacheHazard(h) {
+  const r = redis();
+  const p = r.pipeline();
+  p.hset(HAZ(h.cell), h.hazardId, JSON.stringify(h));
+  p.expire(HAZ(h.cell), CONFIG.hazardTtlSec);
+  await p.exec();
+}
+
+export async function uncacheHazard(cell, hazardId) {
+  try { await redis().hdel(HAZ(cell), hazardId); } catch {}
+}
+
+/** Active hazards across several cells, in one pipelined read. */
+export async function hazardsInCells(cells) {
+  if (!cells.length) return { hit: false, hazards: [] };
+  const r = redis();
+  const p = r.pipeline();
+  for (const c of cells) p.hgetall(HAZ(c));
+  const res = await p.exec();
+
+  const out = [];
+  let anyKey = false;
+  const now = Date.now();
+  for (const [err, map] of res) {
+    if (err || !map) continue;
+    const vals = Object.values(map);
+    if (vals.length) anyKey = true;
+    for (const v of vals) {
+      try {
+        const h = JSON.parse(v);
+        if (h.cleared) continue;
+        if (h.createdAt && now - h.createdAt > CONFIG.hazardTtlSec * 1000) continue;
+        out.push(h);
+      } catch {}
+    }
+  }
+  // A miss is indistinguishable from "no hazards here", so the caller decides
+  // whether a DynamoDB read is worth it. For the ping path it is not: an empty
+  // road is the normal case and must stay cheap.
+  return { hit: anyKey, hazards: out };
+}
+
+// --- connections ------------------------------------------------------------
+// Connections are as ephemeral as positions: they die with the socket, API
+// Gateway caps them at two hours, and if Redis is gone the positions are gone
+// too, so the system is down regardless. Keeping them in DynamoDB cost a read
+// on every single message and three writes on every connect, for state that
+// never needs to outlive the socket.
+
+const CONN = id => `conn:${id}`;
+const SID = sid => `sid:${sid}`;
+const CONTROLS = 'conn:control';
+
+export async function putConnection(connId, { sid, role, lang }) {
+  const r = redis();
+  const p = r.pipeline();
+  p.hset(CONN(connId), { connId, sid, role, lang, connectedAt: Date.now() });
+  p.expire(CONN(connId), CONFIG.connectionTtlSec);
+  if (role === 'control') { p.sadd(CONTROLS, connId); p.expire(CONTROLS, CONFIG.connectionTtlSec); }
+  await p.exec();
+}
+
+export async function getConnection(connId) {
+  const m = await redis().hgetall(CONN(connId));
+  return m && m.connId ? m : null;
+}
+
+export async function deleteConnection(connId) {
+  const r = redis();
+  await r.pipeline().del(CONN(connId)).srem(CONTROLS, connId).exec();
+}
+
+export async function controlConnections() {
+  try { return await redis().smembers(CONTROLS); } catch { return []; }
+}
+
+/** Newest connection wins per session, so two tabs cannot split a phone's alerts. */
+export async function claimSession(sid, connId) {
+  const r = redis();
+  const prev = await r.getset(SID(sid), connId);
+  await r.expire(SID(sid), CONFIG.connectionTtlSec);
+  return prev && prev !== connId ? prev : null;
+}
+
+// --- idempotency ------------------------------------------------------------
+// One SET NX EX, instead of a conditional PutItem plus a TTL row that
+// DynamoDB will not actually delete for up to two days.
+
+export async function seenEvent(clientEventId) {
+  const ok = await redis().set(`evt:${clientEventId}`, '1', 'EX', CONFIG.eventDedupTtlSec, 'NX');
+  return ok === null;   // null means the key already existed
 }

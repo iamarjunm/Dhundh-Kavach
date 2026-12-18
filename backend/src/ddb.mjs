@@ -1,59 +1,29 @@
-// Durable state: connections and hazards. DynamoDB with TTL.
+// Durable state: hazards only.
+//
+// Everything else the system holds is ephemeral - positions, connections,
+// counters, idempotency keys - and lives in Redis. A hazard is the one thing
+// that must survive a restart and be queryable by the control room, so it is
+// the one thing here.
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { PutItemCommand, DeleteItemCommand, GetItemCommand, QueryCommand, UpdateItemCommand }
+import { PutItemCommand, QueryCommand, UpdateItemCommand }
   from '@aws-sdk/client-dynamodb';
 import { CONFIG } from './config.mjs';
+import * as store from './store.mjs';
 
 const TABLE = process.env.TABLE_NAME;
 const ddb = new DynamoDBClient({});
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-// --- connections -----------------------------------------------------------
 
-export async function putConnection(connId, { sid, role, lang }) {
-  await ddb.send(new PutItemCommand({
-    TableName: TABLE,
-    Item: marshall({
-      pk: `CONN#${connId}`, sk: 'META',
-      connId, sid, role, lang,
-      ...(role === 'control' ? { gsi1pk: 'CONN#CONTROL', gsi1sk: String(Date.now()) } : {}),
-      connectedAt: Date.now(),
-      ttl: nowSec() + CONFIG.connectionTtlSec
-    })
-  }));
-}
 
-export async function getConnection(connId) {
-  const r = await ddb.send(new GetItemCommand({
-    TableName: TABLE, Key: marshall({ pk: `CONN#${connId}`, sk: 'META' })
-  }));
-  return r.Item ? unmarshall(r.Item) : null;
-}
 
-export async function deleteConnection(connId) {
-  await ddb.send(new DeleteItemCommand({
-    TableName: TABLE, Key: marshall({ pk: `CONN#${connId}`, sk: 'META' })
-  }));
-}
-
-// Newest connection wins per sid, so two tabs cannot split a phone's alerts
-// (edge case register, Network).
-export async function claimSession(sid, connId) {
-  const prev = await ddb.send(new GetItemCommand({
-    TableName: TABLE, Key: marshall({ pk: `SID#${sid}`, sk: 'CURRENT' })
-  }));
-  const old = prev.Item ? unmarshall(prev.Item).connId : null;
-  await ddb.send(new PutItemCommand({
-    TableName: TABLE,
-    Item: marshall({ pk: `SID#${sid}`, sk: 'CURRENT', connId, ttl: nowSec() + CONFIG.connectionTtlSec })
-  }));
-  return old && old !== connId ? old : null;
-}
 
 // --- hazards ---------------------------------------------------------------
 
 export async function putHazard(h) {
+  // Write through to the read cache. Durability stays here; reads go to Redis.
+  await store.cacheHazard(h).catch(e => console.error('cacheHazard', e.message));
   await ddb.send(new PutItemCommand({
     TableName: TABLE,
     Item: marshall({
@@ -96,7 +66,9 @@ export async function addReport(cell, hazardId, confidenceDelta) {
       }),
       ReturnValues: 'ALL_NEW'
     }));
-    return r.Attributes ? unmarshall(r.Attributes) : null;
+    const updated = r.Attributes ? unmarshall(r.Attributes) : null;
+    if (updated) await store.cacheHazard(updated).catch(() => {});
+    return updated;
   } catch (e) {
     console.error('addReport failed', e.message);
     return null;
@@ -111,23 +83,10 @@ export async function markCleared(cell, hazardId, reason) {
       UpdateExpression: 'SET cleared = :c, clearReason = :r',
       ExpressionAttributeValues: marshall({ ':c': true, ':r': reason })
     }));
+    await store.uncacheHazard(cell, hazardId);
   } catch (e) { console.error('markCleared failed', e.message); }
 }
 
-// Idempotency for hazard reports (clientEventId).
-export async function seenEvent(clientEventId) {
-  try {
-    await ddb.send(new PutItemCommand({
-      TableName: TABLE,
-      Item: marshall({ pk: `EVT#${clientEventId}`, sk: 'SEEN', ttl: nowSec() + CONFIG.eventDedupTtlSec }),
-      ConditionExpression: 'attribute_not_exists(pk)'
-    }));
-    return false;
-  } catch (e) {
-    if (e.name === 'ConditionalCheckFailedException') return true;
-    throw e;
-  }
-}
 
 // Control-room feed: every active hazard, by index rather than by scan.
 export async function allActiveHazards(includeSim = false) {
@@ -146,13 +105,3 @@ export async function allActiveHazards(includeSim = false) {
   return res.flat().filter(h => (!h.ttl || h.ttl > cutoff) && !h.cleared);
 }
 
-export async function controlConnections() {
-  try {
-    const r = await ddb.send(new QueryCommand({
-      TableName: TABLE, IndexName: 'gsi1',
-      KeyConditionExpression: 'gsi1pk = :p',
-      ExpressionAttributeValues: marshall({ ':p': 'CONN#CONTROL' })
-    }));
-    return (r.Items || []).map(unmarshall);
-  } catch (e) { console.error('controlConnections failed', e.message); return []; }
-}

@@ -70,10 +70,10 @@ async function onConnect(event, connId) {
   // language we have no clips for still gets warned, just in English.
   const useLang = resolveLang(lang);
 
-  await ddb.putConnection(connId, { sid, role, lang: useLang });
+  await store.putConnection(connId, { sid, role, lang: useLang });
 
   // Newest connection per sid wins, so two tabs cannot split a phone's alerts.
-  const stale = await ddb.claimSession(sid, connId);
+  const stale = await store.claimSession(sid, connId);
   if (stale) {
     await Promise.allSettled([store.removePosition(stale), ddb.deleteConnection(stale)]);
   }
@@ -86,7 +86,7 @@ async function onConnect(event, connId) {
 }
 
 async function onDisconnect(connId) {
-  await Promise.allSettled([store.removePosition(connId), ddb.deleteConnection(connId)]);
+  await Promise.allSettled([store.removePosition(connId), store.deleteConnection(connId)]);
   return ok();
 }
 
@@ -103,7 +103,7 @@ async function onMessage(event, connId) {
     return { statusCode: 429 };
   }
 
-  const conn = await ddb.getConnection(connId);
+  const conn = await store.getConnection(connId);
   if (!conn) { await send(event, connId, err('INTERNAL', 'unknown connection', true)); return ok(); }
 
   switch (msg.type) {
@@ -128,7 +128,7 @@ async function onMessage(event, connId) {
       return ok();
     case 'setLang': {
       const next = resolveLang(msg.lang);
-      await ddb.putConnection(connId, { sid: conn.sid, role: conn.role, lang: next });
+      await store.putConnection(connId, { sid: conn.sid, role: conn.role, lang: next });
       await send(event, connId, { type: 'langChanged', lang: next });
       return ok();
     }
@@ -138,6 +138,24 @@ async function onMessage(event, connId) {
       return ok();
   }
 }
+
+// Connection metadata is immutable apart from language, and a warm container
+// handles many frames for the same socket. Caching it removes one DynamoDB
+// read from every single message.
+const connCache = new Map();
+const CONN_CACHE_MAX = 500;
+
+async function connectionOf(connId) {
+  const hit = connCache.get(connId);
+  if (hit && Date.now() - hit.at < CONFIG.connCacheMs) return hit.conn;
+  const conn = await store.getConnection(connId);
+  if (conn) {
+    if (connCache.size >= CONN_CACHE_MAX) connCache.delete(connCache.keys().next().value);
+    connCache.set(connId, { conn, at: Date.now() });
+  }
+  return conn;
+}
+function forgetConnection(connId) { connCache.delete(connId); }
 
 // --- ping ------------------------------------------------------------------
 
@@ -168,24 +186,32 @@ async function onPing(event, connId, conn, m) {
   await store.upsertPosition(connId, {
     sid: conn.sid, lat: m.lat, lon: m.lon, heading, speed: m.speed, cell,
     vehicleClass: ['car','truck','bus','motorcycle'].includes(m.vehicleClass) ? m.vehicleClass : 'car',
-    radiusM
+    radiusM,
+    lang: conn.lang
   });
 
   // Anything we already warned this vehicle about that is now behind it, or
   // whose traffic has resumed, gets cleared. A driver must stop being warned
   // about a hazard they have driven past.
-  await emitClears(event, connId, m, heading);
-  await store.markCellActive(cell);
+  // The previous cell comes from the position record, which actually has one.
+  // Comparing against the connection record was comparing against undefined,
+  // so this branch fired on every ping: nine DynamoDB queries and a spurious
+  // hazards frame, every three seconds, per vehicle.
+  const prevCell = prev?.cell ?? null;
+  const enteredNewCell = cell !== prevCell;
 
-  // Fog is a property of where the vehicle is, so the config it holds has to
-  // follow it from cell to cell.
-  if (cell !== conn.cell) await pushFogConfig(event, connId, cell);
+  await emitClears(event, connId, m, heading);
+  if (enteredNewCell) {
+    await store.markCellActive(cell);
+    await pushFogConfig(event, connId, cell);
+  }
 
   // Snapshot on entering a new cell, plus the cell ahead: at 80 km/h the
   // hazard that matters is already in the next cell.
-  if (cell !== conn.cell) {
-    await ddb.putConnection(connId, { sid: conn.sid, role: conn.role, lang: conn.lang });
-    const hazards = await ddb.activeHazardsInCells(geo.neighbourCells(m.lat, m.lon));
+  if (enteredNewCell) {
+    const cached = await store.hazardsInCells(geo.neighbourCells(m.lat, m.lon));
+    const hazards = cached.hit ? cached.hazards
+      : await ddb.activeHazardsInCells(geo.neighbourCells(m.lat, m.lon));
     const ahead = hazards.filter(h =>
       geo.sameDirection(h.heading, heading, CONFIG.headingToleranceDeg) &&
       geo.isAhead(m.lat, m.lon, heading, h.lat, h.lon, CONFIG.aheadToleranceDeg)
@@ -238,7 +264,13 @@ async function onHazard(event, connId, conn, m) {
 
   // Idempotency. A resend with the same id is the GPS-confirmation stage, not
   // a second event, so it may proceed but must not create a second hazard.
-  const seen = await ddb.seenEvent(m.clientEventId);
+  // Idempotency. A resend with the same id is only legitimate as the GPS
+  // confirmation stage; anything else is a duplicate or a replay and is dropped.
+  const seen = await store.seenEvent(m.clientEventId);
+  if (seen && m.gpsConfirmed !== true) {
+    await send(event, connId, { type: 'hazardAck', accepted: false, reason: 'duplicate' });
+    return ok();
+  }
 
   // Use a heading averaged over recent fixes: one bad GPS sample must not flip
   // which carriageway we think this is.
@@ -260,17 +292,12 @@ async function onHazard(event, connId, conn, m) {
   // ---- alert first ----
   // One alert per hazard per bucket crossing, urgency only ever rising. Without
   // this every report on a hazard re-alerts everyone behind it.
-  const fresh = [];
-  await Promise.all(recipients.map(async r => {
-    if (await store.shouldAlert(r.connId, hazard.hazardId, r.bucket, r.urgency)) fresh.push(r);
-  }));
-  // Each listener hears their own language, resolved per recipient.
-  const langs = new Map(await Promise.all(fresh.map(async r => {
-    const c = await ddb.getConnection(r.connId);
-    return [r.connId, c?.lang];
-  })));
+  const fresh = await store.filterFreshAlerts(recipients, hazard.hazardId);
+  // Language rides on the position record, which we already hold. Reading it
+  // from DynamoDB per recipient put one database round trip per alerted
+  // vehicle on the warning path.
   const frames = fresh.map(r => ({
-    connId: r.connId, payload: hz.alertFrame(hazard, r, langs.get(r.connId))
+    connId: r.connId, payload: hz.alertFrame(hazard, r, r.lang)
   }));
   const delivered = await sendMany(event, frames);
 
@@ -368,7 +395,9 @@ async function emitClears(event, connId, m, heading) {
   const alerted = await store.alertedHazards(connId);
   if (!alerted.length) return;
 
-  const active = await ddb.activeHazardsInCells(geo.neighbourCells(m.lat, m.lon));
+  // Ping path: Redis only. An empty road is the normal case and must stay
+  // cheap; a cache miss here simply clears the alert, which is correct.
+  const { hazards: active } = await store.hazardsInCells(geo.neighbourCells(m.lat, m.lon));
   const byId = new Map(active.map(h => [h.hazardId, h]));
 
   for (const hazardId of alerted) {

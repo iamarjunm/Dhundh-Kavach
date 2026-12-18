@@ -52,7 +52,10 @@ export async function intake(report, reporter) {
   // 3. Merge into an existing hazard if one is close enough and pointing the
   //    same way. This anchors the hazard and stops it walking down the queue.
   const cells = geo.neighbourCells(lat, lon);
-  const active = await ddb.activeHazardsInCells(cells);
+  // Read path is Redis. On a miss, fall back to DynamoDB: a cold container
+  // must not silently create a duplicate hazard next to an existing one.
+  const cached = await store.hazardsInCells(cells);
+  const active = cached.hit ? cached.hazards : await ddb.activeHazardsInCells(cells);
   const heading = report.heading;
   const match = active.find(h =>
     geo.distanceM(h.lat, h.lon, lat, lon) <= CONFIG.hazardMergeRadiusM &&
@@ -156,6 +159,7 @@ export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
       connId: v.connId,
       vid: v.vid,
       sid: v.sid,
+      lang: v.lang,
       distanceM,
       bearingDeg: Number(geo.bearingDeg(v.lat, v.lon, hazard.lat, hazard.lon).toFixed(1)),
       bucket: geo.bucketFor(distanceM, CONFIG.distanceBuckets),
