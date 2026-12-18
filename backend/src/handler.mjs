@@ -213,6 +213,14 @@ async function onPing(event, connId, conn, m) {
   // Anything we already warned this vehicle about that is now behind it, or
   // whose traffic has resumed, gets cleared. A driver must stop being warned
   // about a hazard they have driven past.
+  // Synthetic vision feed: what is on the road ahead, whatever the driver can
+  // see. Rounded to about 11 m, carrying no identifier of any kind, moving
+  // vehicles only, same direction, ahead, inside the radius, live only. A
+  // stopped vehicle is a person at a halt or at home, so it is never included.
+  if (CONFIG.trafficEnabled && (m.seq ?? 0) % CONFIG.trafficEveryPings === 0) {
+    await sendTraffic(event, connId, m, heading);
+  }
+
   // The previous cell comes from the position record, which actually has one.
   // Comparing against the connection record was comparing against undefined,
   // so this branch fired on every ping: nine DynamoDB queries and a spurious
@@ -624,4 +632,30 @@ async function runFogSweep(event) {
     worst: rows.reduce((m, r) => Math.min(m, r.visibilityM ?? 1e6), 1e6)
   }));
   return ok();
+}
+
+async function sendTraffic(event, connId, m, heading) {
+  const near = await store.vehiclesNear(m.lat, m.lon, CONFIG.trafficRadiusM);
+  const p = CONFIG.trafficPrecision;
+  const ahead = [];
+  for (const v of near) {
+    if (v.connId === connId) continue;
+    if (v.speed < CONFIG.trafficMinSpeedMs) continue;            // not a person at a halt
+    if (!geo.sameDirection(v.heading, heading, CONFIG.headingToleranceDeg)) continue;
+    const d = geo.distanceM(m.lat, m.lon, v.lat, v.lon);
+    if (d > CONFIG.trafficRadiusM) continue;
+    const inFront = geo.isAhead(m.lat, m.lon, heading, v.lat, v.lon, CONFIG.aheadToleranceDeg);
+    ahead.push({
+      lat: Number(v.lat.toFixed(p)),
+      lon: Number(v.lon.toFixed(p)),
+      heading: v.heading == null ? null : Math.round(v.heading / 5) * 5,
+      speed: Math.round(v.speed),
+      distanceM: Math.round(d),
+      ahead: inFront,
+      cls: v.vehicleClass || 'car'
+    });
+    if (ahead.length >= CONFIG.trafficMaxVehicles) break;
+  }
+  ahead.sort((a, b) => a.distanceM - b.distanceM);
+  await send(event, connId, { type: 'traffic', ts: Date.now(), vehicles: ahead });
 }

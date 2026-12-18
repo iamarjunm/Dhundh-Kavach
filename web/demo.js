@@ -1,3 +1,4 @@
+import { createVision } from './vision.js?v=1';
 // Live demo: real road, real map, real backend.
 // Vehicles drive the actual Yamuna Expressway alignment from OpenStreetMap.
 // The lead reports a hazard to AWS; the alert that comes back drives the
@@ -7,20 +8,42 @@ const WS = 'wss://ub0me3z3ib.execute-api.ap-southeast-2.amazonaws.com/v1';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// `at` is where along the road the hazard sits, as a fraction of its length.
+// The sharp bend in this stretch is at 0.896, measured from the OSM geometry.
 const SCENARIOS = {
-  straight: { gapM: 500, cls: 'car', vis: null, kind: 'brake', bend: false,
+  straight: { gapM: 500, cls: 'car', vis: 250, kind: 'brake', at: 0.45, zoom: 13.6, pitch: 50,
     cap: 'A vehicle brakes hard. Everything behind it on the same carriageway is warned.' },
-  curve:    { gapM: 450, cls: 'car', vis: null, kind: 'brake', bend: true,
-    cap: 'The hazard is around the bend, where the driver cannot see it. The backend still knows it is ahead.' },
-  truck:    { gapM: 300, cls: 'truck', vis: null, kind: 'brake', bend: false,
-    cap: 'A loaded truck needs three times a car’s stopping room, so the same 300 m is far more urgent.' },
-  fog:      { gapM: 500, cls: 'car', vis: 60, kind: 'brake', bend: false,
-    cap: 'In 60 m of fog the driver sees nothing. The warning arrives anyway.' },
-  crash:    { gapM: 400, cls: 'car', vis: null, kind: 'crash', bend: false,
-    cap: 'A brake becomes a crash. The same hazard is upgraded and the warning changes.' }
+  curve:    { gapM: 450, cls: 'car', vis: 220, kind: 'brake', at: 0.896, zoom: 14.7, pitch: 64,
+    cap: 'The hazard sits round the bend. The red sight line leaves the road, so the driver cannot see it. The backend can.' },
+  truck:    { gapM: 300, cls: 'truck', vis: 250, kind: 'brake', at: 0.45, zoom: 14.3, pitch: 50,
+    cap: 'A loaded truck needs three times a car\u2019s stopping room. Watch the orange stopping bar reach past the hazard.' },
+  fog:      { gapM: 500, cls: 'car', vis: 60, kind: 'brake', at: 0.45, zoom: 14.1, pitch: 50,
+    cap: 'In 60 m of fog the driver sees almost nothing. The hazard is far outside the blue circle; the warning still arrives.' },
+  crash:    { gapM: 400, cls: 'car', vis: 250, kind: 'crash', at: 0.45, zoom: 14.3, pitch: 50,
+    cap: 'A brake becomes a crash. The same hazard is upgraded live and the warning changes.' }
+};
+
+// A circle of radiusM on the ground, as a polygon: circle-radius is in screen
+// pixels, and what matters here is metres.
+function circlePoly(lat, lon, radiusM, steps = 64) {
+  const ring = [];
+  const dLat = radiusM / 111320, dLon = radiusM / (111320 * Math.cos(rad(lat)));
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * 2 * Math.PI;
+    ring.push([lon + dLon * Math.cos(a), lat + dLat * Math.sin(a)]);
+  }
+  return { type:'Feature', geometry:{ type:'Polygon', coordinates:[ring] } };
+}
+
+// Stopping distance for a vehicle, metres. Matches the backend's model closely
+// enough to draw; the real number comes back on the alert.
+const stoppingM = (cls, speedMs) => {
+  const a = cls === 'truck' ? 3.3 : 5.4;
+  return speedMs * 1.5 + (speedMs * speedMs) / (2 * a);
 };
 
 let road = null, map = null, lead = null, follow = null, running = false;
+let vision = null, traffic = [], hazardAt = null;
 
 const R = 6371000, rad = d => d * Math.PI / 180;
 const distM = (a, b) => {
@@ -94,17 +117,42 @@ async function boot() {
   map.addLayer({ id:'road-line', type:'line', source:'road',
     paint:{ 'line-color':'#4da3ff', 'line-width':3, 'line-opacity':0.75 } });
 
+  // What the driver can actually see.
+  map.addSource('vis', { type:'geojson', data:{ type:'FeatureCollection', features:[] } });
+  map.addLayer({ id:'vis-fill', type:'fill', source:'vis',
+    paint:{ 'fill-color':'#9fd4ff', 'fill-opacity':0.13 } });
+  map.addLayer({ id:'vis-edge', type:'line', source:'vis',
+    paint:{ 'line-color':'#9fd4ff', 'line-width':1.6, 'line-opacity':0.5, 'line-dasharray':[2,2] } });
+
+  // How much road this vehicle needs to stop.
+  map.addSource('stop', { type:'geojson', data:{ type:'FeatureCollection', features:[] } });
+  map.addLayer({ id:'stop-line', type:'line', source:'stop',
+    paint:{ 'line-color':'#ffa02e', 'line-width':7, 'line-opacity':0.75 } });
+
+  // Straight line from the driver to the hazard: on a bend it leaves the road.
+  map.addSource('los', { type:'geojson', data:{ type:'FeatureCollection', features:[] } });
+  map.addLayer({ id:'los-line', type:'line', source:'los',
+    paint:{ 'line-color':'#ff5f52', 'line-width':2, 'line-dasharray':[1.5,1.5], 'line-opacity':0.85 } });
+
+  map.addSource('haz', { type:'geojson', data:{ type:'FeatureCollection', features:[] } });
+  map.addLayer({ id:'haz-ring', type:'circle', source:'haz',
+    paint:{ 'circle-radius':26, 'circle-color':'#f0483e', 'circle-opacity':0.2 } });
+  map.addLayer({ id:'haz-dot', type:'circle', source:'haz',
+    paint:{ 'circle-radius':11, 'circle-color':'#f0483e',
+            'circle-stroke-width':3, 'circle-stroke-color':'#2a0705' } });
+
   map.addSource('veh', { type:'geojson', data:{ type:'FeatureCollection', features:[] } });
   map.addLayer({ id:'veh-halo', type:'circle', source:'veh',
-    paint:{ 'circle-radius':16, 'circle-color':['get','colour'], 'circle-opacity':0.18 } });
+    paint:{ 'circle-radius':['get','halo'], 'circle-color':['get','colour'], 'circle-opacity':0.18 } });
   map.addLayer({ id:'veh-dot', type:'circle', source:'veh',
-    paint:{ 'circle-radius':8, 'circle-color':['get','colour'],
-            'circle-stroke-width':2, 'circle-stroke-color':'#05080d' } });
+    paint:{ 'circle-radius':['get','size'], 'circle-color':['get','colour'],
+            'circle-stroke-width':2.5, 'circle-stroke-color':'#05080d' } });
   map.addLayer({ id:'veh-label', type:'symbol', source:'veh',
     layout:{ 'text-field':['get','label'], 'text-size':11, 'text-offset':[0,1.7],
              'text-font':['Noto Sans Regular'] },
     paint:{ 'text-color':'#e9eff7', 'text-halo-color':'#05080d', 'text-halo-width':1.6 } });
 
+  vision = createVision($('vcanvas'));
   $('status').textContent = `${road.name} · ${(road.lengthM/1000).toFixed(1)} km of real road`;
   setVehicles([]);
   $('run').disabled = false;
@@ -113,9 +161,12 @@ async function boot() {
 function setVehicles(list) {
   map.getSource('veh').setData({ type:'FeatureCollection', features: list.map(v => ({
     type:'Feature', geometry:{ type:'Point', coordinates:[v.lon, v.lat] },
-    properties:{ colour: v.colour, label: v.label }
+    properties:{ colour: v.colour, label: v.label,
+                 size: v.big ? 13 : 8, halo: v.big ? 24 : 16 }
   })) });
 }
+const setSrc = (id, features) =>
+  map.getSource(id).setData({ type:'FeatureCollection', features });
 
 function screen(el, state, inner) { el.className = 'screen ' + state; el.innerHTML = inner; }
 const clearScreen = el => screen(el, 'clear', '<div class="ok">Road clear</div><div class="sub">no hazard ahead</div>');
@@ -125,9 +176,15 @@ async function run() {
   if (running) return;
   running = true; $('run').disabled = true;
   $('feed').textContent = ''; $('mA').textContent = '0'; $('mL').textContent = '–';
+  traffic = []; hazardAt = null;
 
   const s = SCENARIOS[$('scenario').value];
-  const pts = road.points, cum = measure(pts), total = cum.at(-1);
+  // Shift the whole run sideways by a few hundred metres each time. Hazards
+  // live for ten minutes, so without this a second run merges into the first
+  // and inherits its kind - a brake scenario announcing a crash.
+  const jitter = (Math.random() - 0.5) * 0.02;
+  const pts = road.points.map(([la, lo]) => [la + jitter, lo + jitter]);
+  const cum = measure(pts), total = cum.at(-1);
   $('whoB').textContent = s.cls === 'truck' ? 'Following truck' : 'Following vehicle';
   $('veil').style.opacity = s.vis ? '0.55' : '0';
   $('mV').textContent = s.vis ? s.vis + ' m' : 'clear';
@@ -144,7 +201,9 @@ async function run() {
   let alerts = 0, alerted = false;
   follow.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.type === 'traffic') { traffic = m.vehicles || []; return; }
     if (m.type !== 'alert') return;
+    hazardAt = { lat: m.lat, lon: m.lon };
     alerts++; alerted = true;
     $('mA').textContent = String(alerts);
     feed(`<b>${m.urgency}</b> ${m.distanceM} m · ${m.kind} · ${m.roadClass.toLowerCase()}` +
@@ -159,6 +218,9 @@ async function run() {
   };
 
   const speed = 22.2;
+  // Redraw the road where this run actually is.
+  map.getSource('road').setData({ type:'Feature', geometry:{
+    type:'LineString', coordinates: pts.map(p => [p[1], p[0]]) } });
   cap(s.cap);
 
   // Drive, pinging as a phone would.
@@ -171,7 +233,12 @@ async function run() {
       { lat:L.lat, lon:L.lon, colour: step >= 6 ? '#f0483e' : '#3fb950', label:'lead' },
       { lat:F.lat, lon:F.lon, colour: alerted ? '#4da3ff' : '#3fb950', label: s.cls === 'truck' ? 'truck' : 'you' }
     ]);
-    if (step === 0) map.easeTo({ center:[F.lon, F.lat], zoom:14.2, duration:1200 });
+    vision.draw(pts, { lat:F.lat, lon:F.lon, heading:F.heading },
+      traffic.length ? traffic : [{ lat:L.lat, lon:L.lon, cls:'car' }],
+      step >= 6 ? { lat: hazardAt?.lat ?? L.lat, lon: hazardAt?.lon ?? L.lon } : null,
+      s.vis);
+
+    if (step === 0) map.easeTo({ center:[F.lon, F.lat], zoom:s.zoom, pitch:s.pitch, duration:1200 });
     if (step % 4 === 0) map.easeTo({ center:[F.lon, F.lat], duration:1400 });
 
     if (step === 6) {
@@ -204,6 +271,7 @@ $('reset').onclick = () => {
   running = false; $('run').disabled = false;
   clearScreen($('pA')); clearScreen($('pB'));
   $('veil').style.opacity = '0'; $('feed').textContent = 'waiting…'; capOff();
+  traffic = []; hazardAt = null;
   setVehicles([]);
 };
 

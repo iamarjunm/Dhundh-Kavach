@@ -100,6 +100,15 @@ export const CONFIG = {
   fogPollCells: 60,           // most cells polled per run; Open-Meteo batches them
   fogRiskWarnAt: 0.6,         // risk above this is worth telling drivers about
 
+  // Synthetic vision: nearby traffic drawn for the driver when fog hides it.
+  // Deliberately coarse. This is traffic information, not a people finder.
+  trafficEnabled: true,
+  trafficRadiusM: 900,
+  trafficMinSpeedMs: 5.5,     // a stopped vehicle is someone's home or a halt
+  trafficPrecision: 4,        // about 11 m
+  trafficMaxVehicles: 40,
+  trafficEveryPings: 2,
+
   // Control room
   controlIntervalMsMin: 1000,
   controlIntervalMsMax: 10000,
@@ -174,6 +183,8 @@ export function clientConfig(fog, visibilityM = null) {
           confidenceOnReaction, confidenceAlertFloor, duplicatePhoneWindowMs,
           warmHoldMs, connCacheMs, fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
           passSamples, passResumedKmh, uTurnDeltaDeg, turnVarianceDeg, rateLimits,
+          trafficEnabled, trafficRadiusM, trafficMinSpeedMs, trafficPrecision,
+          trafficMaxVehicles, trafficEveryPings,
           activeCellTtlSec, fogTtlSec, fogPollCells, fogRiskWarnAt,
           controlIntervalMsMin, controlIntervalMsMax, controlBboxMaxDeg,
           fleetPositionPrecision,
