@@ -198,7 +198,7 @@ async function run() {
   $('status').textContent = 'connected to ap-southeast-2';
   clearScreen($('pA')); clearScreen($('pB'));
 
-  let alerts = 0, alerted = false;
+  let alerts = 0, alerted = false, hazLat = null, hazLon = null, lastNeedM = null;
   follow.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.type === 'traffic') { traffic = m.vehicles || []; return; }
@@ -206,6 +206,8 @@ async function run() {
     hazardAt = { lat: m.lat, lon: m.lon };
     alerts++; alerted = true;
     $('mA').textContent = String(alerts);
+    // The backend tells us the real stopping distance: distance / margin.
+    if (m.marginRatio > 0) lastNeedM = Math.round(m.distanceM / m.marginRatio);
     feed(`<b>${m.urgency}</b> ${m.distanceM} m · ${m.kind} · ${m.roadClass.toLowerCase()}` +
          (m.cornerLimited ? ' · corner limited' : '') + `<br>&nbsp;&nbsp;${m.clipUrl}`);
     const say = { advisory:'Slow down', warning:'Slow down', critical:'Slow down now' }[m.urgency];
@@ -231,8 +233,34 @@ async function run() {
 
     setVehicles([
       { lat:L.lat, lon:L.lon, colour: step >= 6 ? '#f0483e' : '#3fb950', label:'lead' },
-      { lat:F.lat, lon:F.lon, colour: alerted ? '#4da3ff' : '#3fb950', label: s.cls === 'truck' ? 'truck' : 'you' }
+      { lat:F.lat, lon:F.lon, colour: alerted ? '#4da3ff' : '#3fb950',
+        label: s.cls === 'truck' ? 'truck' : 'you', big: s.cls === 'truck' }
     ]);
+
+    // What the driver can see. Tiny in fog, wide on a clear day: this is the
+    // circle the hazard sits outside of.
+    setSrc('vis', [circlePoly(F.lat, F.lon, s.vis)]);
+
+    // How much road this vehicle needs to stop, laid along the carriageway.
+    // A truck's bar is visibly longer than a car's at the same speed.
+    const needM = lastNeedM ?? stoppingM(s.cls, speed);
+    const stopPts = [];
+    for (let m = 0; m <= needM; m += 20) {
+      const q = at(pts, cum, followM + m);
+      stopPts.push([q.lon, q.lat]);
+    }
+    if (stopPts.length > 1) setSrc('stop', [{ type:'Feature',
+      geometry:{ type:'LineString', coordinates: stopPts } }]);
+
+    // Straight line from the driver to the hazard. On a bend it leaves the
+    // road, which is exactly why the driver cannot see what is there.
+    if (step >= 6) {
+      setSrc('haz', [{ type:'Feature', geometry:{ type:'Point', coordinates:[hazLon, hazLat] } }]);
+      setSrc('los', [{ type:'Feature', geometry:{ type:'LineString',
+        coordinates:[[F.lon, F.lat], [hazLon, hazLat]] } }]);
+    } else {
+      setSrc('haz', []); setSrc('los', []);
+    }
     vision.draw(pts, { lat:F.lat, lon:F.lon, heading:F.heading },
       traffic.length ? traffic : [{ lat:L.lat, lon:L.lon, cls:'car' }],
       step >= 6 ? { lat: hazardAt?.lat ?? L.lat, lon: hazardAt?.lon ?? L.lon } : null,
@@ -243,6 +271,7 @@ async function run() {
 
     if (step === 6) {
       screen($('pA'), 'critical', '<div class="what">Hard braking detected</div><div class="sub">reporting to the network</div>');
+      hazLat = L.lat; hazLon = L.lon;
       feed('lead vehicle reports a <b>' + s.kind + '</b>');
       tx(lead, { type:'hazard', clientEventId: crypto.randomUUID(), kind: s.kind,
         lat:L.lat, lon:L.lon, heading:L.heading, speed: speed*0.8,
@@ -273,6 +302,7 @@ $('reset').onclick = () => {
   $('veil').style.opacity = '0'; $('feed').textContent = 'waiting…'; capOff();
   traffic = []; hazardAt = null;
   setVehicles([]);
+  ['vis','stop','los','haz'].forEach(k => setSrc(k, []));
 };
 
 $('run').disabled = true;
