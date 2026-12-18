@@ -1,0 +1,257 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dhundh-kavach.local/shared/schemas.json",
+  "title": "Dhundh Kavach API Contract — Protocol v1.1",
+  "oneOf": [
+    { "$ref": "#/$defs/PingFrame" },
+    { "$ref": "#/$defs/HazardFrame" },
+    { "$ref": "#/$defs/AckFrame" },
+    { "$ref": "#/$defs/HbFrame" },
+    { "$ref": "#/$defs/SubscribeFrame" },
+    { "$ref": "#/$defs/SimTickFrame" },
+    { "$ref": "#/$defs/ConnectedFrame" },
+    { "$ref": "#/$defs/AlertFrame" },
+    { "$ref": "#/$defs/ClearFrame" },
+    { "$ref": "#/$defs/HazardsFrame" },
+    { "$ref": "#/$defs/ConfigFrame" },
+    { "$ref": "#/$defs/PongFrame" },
+    { "$ref": "#/$defs/ErrorFrame" },
+    { "$ref": "#/$defs/FleetFrame" },
+    { "$ref": "#/$defs/SimAlertsFrame" }
+  ],
+  "$defs": {
+    "ServerConfig": {
+      "type": "object",
+      "required": [
+        "pingIntervalMs",
+        "pingDistanceM",
+        "maxAccuracyM",
+        "brakeThresholdMs2",
+        "brakeMinDurationMs",
+        "crashThresholdMs2",
+        "stoppedSeconds",
+        "alertRadiusM",
+        "headingToleranceDeg",
+        "fogMode",
+        "visibilityM",
+        "voiceSet"
+      ],
+      "properties": {
+        "pingIntervalMs": { "type": "number" },
+        "pingDistanceM": { "type": "number" },
+        "maxAccuracyM": { "type": "number" },
+        "brakeThresholdMs2": { "type": "number" },
+        "brakeMinDurationMs": { "type": "number" },
+        "crashThresholdMs2": { "type": "number" },
+        "stoppedSeconds": { "type": "number" },
+        "alertRadiusM": { "type": "number" },
+        "headingToleranceDeg": { "type": "number" },
+        "fogMode": { "type": "boolean" },
+        "visibilityM": { "type": ["number", "null"] },
+        "voiceSet": { "type": "string" }
+      }
+    },
+    "PingFrame": {
+      "type": "object",
+      "required": ["type", "seq", "lat", "lon", "heading", "speed", "acc"],
+      "properties": {
+        "type": { "const": "ping" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "heading": { "type": ["number", "null"] },
+        "speed": { "type": "number", "minimum": 0 },
+        "acc": { "type": "number", "minimum": 0 }
+      }
+    },
+    "HazardFrame": {
+      "type": "object",
+      "required": [
+        "type",
+        "clientEventId",
+        "kind",
+        "lat",
+        "lon",
+        "heading",
+        "speed",
+        "gpsConfirmed"
+      ],
+      "properties": {
+        "type": { "const": "hazard" },
+        "clientEventId": { "type": "string" },
+        "kind": { "enum": ["brake", "crash", "stopped", "manual"] },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "heading": { "type": ["number", "null"] },
+        "speed": { "type": "number" },
+        "peak": { "type": "number" },
+        "durationMs": { "type": "integer" },
+        "gpsConfirmed": { "type": "boolean" },
+        "manualKind": { "enum": ["accident", "stopped", "object", "fog"] },
+        "detectedAt": { "type": "integer" }
+      }
+    },
+    "AckFrame": {
+      "type": "object",
+      "required": ["type", "alertId", "hazardId", "playedAt"],
+      "properties": {
+        "type": { "const": "ack" },
+        "alertId": { "type": "string" },
+        "hazardId": { "type": "string" },
+        "playedAt": { "type": "integer" },
+        "played": { "type": "boolean" }
+      }
+    },
+    "HbFrame": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "const": "hb" } }
+    },
+    "SubscribeFrame": {
+      "type": "object",
+      "required": ["type", "bbox", "intervalMs"],
+      "properties": {
+        "type": { "const": "subscribe" },
+        "bbox": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "intervalMs": { "type": "integer", "minimum": 1000, "maximum": 10000 },
+        "includeSim": { "type": "boolean" }
+      }
+    },
+    "SimTickFrame": {
+      "type": "object",
+      "required": ["type", "runId", "t", "vehicles"],
+      "properties": {
+        "type": { "const": "simTick" },
+        "runId": { "type": "string" },
+        "t": { "type": "integer" },
+        "vehicles": { "type": "array" },
+        "hazards": { "type": "array" }
+      }
+    },
+    "ConnectedFrame": {
+      "type": "object",
+      "required": ["type", "sid", "serverTime", "config"],
+      "properties": {
+        "type": { "const": "connected" },
+        "sid": { "type": "string" },
+        "serverTime": { "type": "integer" },
+        "config": { "$ref": "#/$defs/ServerConfig" }
+      }
+    },
+    "AlertFrame": {
+      "type": "object",
+      "required": [
+        "type",
+        "alertId",
+        "hazardId",
+        "kind",
+        "urgency",
+        "distanceM",
+        "distanceBucket",
+        "clipKey",
+        "bearingDeg",
+        "confidence",
+        "reports",
+        "lat",
+        "lon",
+        "ts"
+      ],
+      "properties": {
+        "type": { "const": "alert" },
+        "alertId": { "type": "string" },
+        "hazardId": { "type": "string" },
+        "kind": { "enum": ["brake", "crash", "stopped", "manual"] },
+        "urgency": { "enum": ["advisory", "warning", "critical"] },
+        "distanceM": { "type": "integer" },
+        "distanceBucket": { "enum": [1000, 700, 500, 300, 150] },
+        "clipKey": { "type": "string" },
+        "bearingDeg": { "type": "number" },
+        "confidence": { "type": "number" },
+        "reports": { "type": "integer" },
+        "lat": { "type": "number" },
+        "lon": { "type": "number" },
+        "ts": { "type": "integer" },
+        "manualKind": { "enum": ["accident", "stopped", "object", "fog"] }
+      }
+    },
+    "ClearFrame": {
+      "type": "object",
+      "required": ["type", "hazardId", "reason"],
+      "properties": {
+        "type": { "const": "clear" },
+        "hazardId": { "type": "string" },
+        "reason": { "enum": ["expired", "passed", "retracted"] }
+      }
+    },
+    "HazardsFrame": {
+      "type": "object",
+      "required": ["type", "vehiclesAhead", "items"],
+      "properties": {
+        "type": { "const": "hazards" },
+        "vehiclesAhead": { "type": "integer" },
+        "items": { "type": "array" }
+      }
+    },
+    "ConfigFrame": {
+      "type": "object",
+      "required": ["type", "config"],
+      "properties": {
+        "type": { "const": "config" },
+        "config": { "type": "object" }
+      }
+    },
+    "PongFrame": {
+      "type": "object",
+      "required": ["type", "ts"],
+      "properties": {
+        "type": { "const": "pong" },
+        "ts": { "type": "integer" }
+      }
+    },
+    "ErrorFrame": {
+      "type": "object",
+      "required": ["type", "code", "message", "retryable"],
+      "properties": {
+        "type": { "const": "error" },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "retryable": { "type": "boolean" }
+      }
+    },
+    "FleetFrame": {
+      "type": "object",
+      "required": ["type", "ts", "vehicles", "hazards", "counts"],
+      "properties": {
+        "type": { "const": "fleet" },
+        "ts": { "type": "integer" },
+        "vehicles": { "type": "array" },
+        "hazards": { "type": "array" },
+        "counts": {
+          "type": "object",
+          "required": ["vehicles", "hazards", "alertsLast60s"],
+          "properties": {
+            "vehicles": { "type": "integer" },
+            "hazards": { "type": "integer" },
+            "alertsLast60s": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "SimAlertsFrame": {
+      "type": "object",
+      "required": ["type", "runId", "t", "serverLatencyMs", "alerts"],
+      "properties": {
+        "type": { "const": "simAlerts" },
+        "runId": { "type": "string" },
+        "t": { "type": "integer" },
+        "serverLatencyMs": { "type": "number" },
+        "alerts": { "type": "array" }
+      }
+    }
+  }
+}

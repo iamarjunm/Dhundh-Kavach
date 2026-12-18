@@ -1,0 +1,50 @@
+import type { BoundingBox, FleetFrame } from "@dhundh-kavach/shared";
+
+export type MapConnectionStatus =
+  | "CONNECTING"
+  | "CONNECTED"
+  | "RECONNECTING"
+  | "OFFLINE"
+  | "ERROR";
+
+export type FogDensityLevel = "DENSE" | "MODERATE" | "PATCHY";
+
+export interface FogCorridorZone {
+  id: string;
+  name: string;
+  kmRange: string;
+  density: FogDensityLevel;
+  visibilityMeters: number;
+  startLat: number;
+  startLng: number;
+  endLat: number;
+  endLng: number;
+}
+
+export interface CorridorMilestone {
+  id: string;
+  label: string;
+  kmMarker: string;
+  lat: number;
+  lng: number;
+}
+
+export interface MapEventLogEntry {
+  id: string;
+  direction: "IN" | "OUT" | "SYSTEM";
+  eventType: string;
+  title: string;
+  summary: string;
+  timestamp: number;
+}
+
+export interface LiveMapViewProps {
+  wssUrl?: string;
+  externalStatus?: MapConnectionStatus;
+  externalFleet?: FleetFrame | null;
+  externalLogs?: MapEventLogEntry[];
+  includeSim?: boolean;
+  onToggleIncludeSim?: (next: boolean) => void;
+  onSubscribeBbox?: (bbox: BoundingBox) => void;
+  onReconnect?: () => void;
+}

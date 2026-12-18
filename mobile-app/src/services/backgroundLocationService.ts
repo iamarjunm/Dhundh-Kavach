@@ -1,0 +1,960 @@
+import { Platform } from "react-native";
+import * as Location from "expo-location";
+import * as Notifications from "expo-notifications";
+import { Accelerometer, type AccelerometerMeasurement } from "expo-sensors";
+import * as TaskManager from "expo-task-manager";
+import {
+  DEFAULT_SERVER_CONFIG,
+  type AlertFrame,
+  type ClearFrame,
+  type DriverLanguage,
+  type ErrorFrame,
+  type HazardFrame,
+  type HazardSnapshotItem,
+  type HazardsFrame,
+  type ManualKind,
+  type ServerConfig,
+  generateUuidV4,
+} from "@dhundh-kavach/shared";
+import { DEFAULT_GPS_POSITION, DEFAULT_LANG, WSS_URL } from "../config/env";
+import {
+  type AlertListener,
+  type ClearListener,
+  type ConnectionState,
+  type DhundhWsClient,
+  type ErrorListener,
+  type HazardsListener,
+  createWsClient,
+} from "./wsClient";
+
+export const BG_LOCATION_TASK_NAME = "DHUNDH_KAVACH_BG_LOCATION";
+export const STOP_DRIVING_ACTION = "STOP_DRIVING_ACTION";
+
+const DRIVE_NOTIFICATION_CATEGORY = "DHUNDH_KAVACH_DRIVE_ACTIVE";
+const DRIVE_NOTIFICATION_CHANNEL = "dhundh_kavach_driving";
+const PERSISTENT_NOTIFICATION_ID = "dhundh-kavach-active-driving";
+
+const GRAVITY_MS2 = 9.80665;
+const GRAVITY_FILTER_ALPHA = 0.8;
+const ACCEL_UPDATE_INTERVAL_MS = 100;
+const HAZARD_COOLDOWN_MS = 2_500;
+const HEADING_FREEZE_SPEED_MS = 2.8;
+const STAGE2_CONFIRM_DELAY_MS = 1_400;
+const STAGE2_GPS_SPEED_DROP_MS = 2.0; // ~7.2 km/h drop confirms hard braking
+
+export interface LiveTelemetry {
+  lat: number;
+  lon: number;
+  heading: number | null;
+  /** Speed in metres per second (m/s). Never km/h. */
+  speed: number;
+  /** Horizontal GPS accuracy in metres. */
+  acc: number;
+}
+
+export interface BackgroundLocationState {
+  isDriving: boolean;
+  connectionState: ConnectionState;
+  reconnectAttempt: number;
+  lastCloseCode: number | null;
+  connectionErrorMessage: string | null;
+  lang: DriverLanguage;
+  sid: string;
+  seq: number;
+  queuedHazardsCount: number;
+  telemetry: LiveTelemetry;
+  config: ServerConfig;
+  vehiclesAhead: number;
+  hazards: HazardSnapshotItem[];
+  lastError: ErrorFrame | null;
+  lastHeartbeatTime: string;
+  hasGpsFix: boolean;
+  lastHazardNotice: string | null;
+}
+
+export type BackgroundServiceListener = (state: BackgroundLocationState) => void;
+
+interface BackgroundLocationTaskData {
+  locations?: Location.LocationObject[];
+}
+
+interface SensorSubscription {
+  remove: () => void;
+}
+
+function haversineDistanceM(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const earthRadiusM = 6_371_000;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return earthRadiusM * c;
+}
+
+function normalizeHeading(rawHeading: number): number {
+  const mod = ((rawHeading % 360) + 360) % 360;
+  const rounded = Number(mod.toFixed(1));
+  return rounded >= 360 ? 0 : rounded;
+}
+
+export class BackgroundLocationService {
+  private readonly wsClient: DhundhWsClient;
+  private readonly listeners = new Set<BackgroundServiceListener>();
+
+  private state: BackgroundLocationState;
+
+  private fallbackInterval: ReturnType<typeof setInterval> | null = null;
+  private locationWatchSub: Location.LocationSubscription | null = null;
+  private accelSub: SensorSubscription | null = null;
+  private notificationResponseSub: Notifications.EventSubscription | null = null;
+  private notificationsInitialized = false;
+  private readonly stage2Timers = new Set<ReturnType<typeof setTimeout>>();
+
+  private lastPingSentAt = 0;
+  private lastPingPosition: { lat: number; lon: number } | null = null;
+  private lastGoodHeading: number | null = null;
+  private lastHazardEmittedAt = 0;
+
+  // Low-pass gravity filter state (in m/s^2)
+  private gravityEstimate: { x: number; y: number; z: number } | null = null;
+  private brakeWindowStartMs: number | null = null;
+  private brakeWindowPeakMs2 = 0;
+  private brakeWindowEmitted = false;
+  private activePingIntervalMs: number = DEFAULT_SERVER_CONFIG.pingIntervalMs;
+
+  constructor() {
+    this.wsClient = createWsClient({ url: WSS_URL, lang: DEFAULT_LANG });
+
+    this.state = {
+      isDriving: false,
+      connectionState: "OFFLINE",
+      reconnectAttempt: 0,
+      lastCloseCode: null,
+      connectionErrorMessage: null,
+      lang: DEFAULT_LANG,
+      sid: this.wsClient.getSid(),
+      seq: this.wsClient.getPingSeq(),
+      queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+      telemetry: { ...DEFAULT_GPS_POSITION },
+      config: { ...DEFAULT_SERVER_CONFIG },
+      vehiclesAhead: 0,
+      hazards: [],
+      lastError: null,
+      lastHeartbeatTime: "—",
+      hasGpsFix: false,
+      lastHazardNotice: null,
+    };
+
+    this.wsClient.onStateChange((connectionState, meta) => {
+      this.updateState({
+        connectionState,
+        reconnectAttempt: meta.reconnectAttempt,
+        lastCloseCode: meta.closeCode,
+        connectionErrorMessage: meta.errorMessage,
+        seq: this.wsClient.getPingSeq(),
+      });
+    });
+
+    this.wsClient.onConnected(() => {
+      this.updateState({
+        lastError: null,
+        seq: this.wsClient.getPingSeq(),
+        queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+      });
+
+      // Immediately send an initial ping after `connected` so the server has
+      // position before flushing any offline-queued hazards.
+      if (this.state.isDriving) {
+        this.emitPing(this.state.telemetry);
+      }
+    });
+
+    this.wsClient.onConfig((config) => {
+      const intervalChanged = config.pingIntervalMs !== this.activePingIntervalMs;
+      this.activePingIntervalMs = Math.max(500, config.pingIntervalMs);
+      this.updateState({ config });
+
+      if (intervalChanged && this.state.isDriving) {
+        this.startCadenceInterval();
+      }
+    });
+
+    this.wsClient.onHazards((hazardsFrame: HazardsFrame) => {
+      this.updateState({
+        vehiclesAhead: hazardsFrame.vehiclesAhead,
+        hazards: hazardsFrame.items,
+      });
+    });
+
+    this.wsClient.onError((errorFrame: ErrorFrame) => {
+      this.updateState({
+        lastError: errorFrame,
+        seq: this.wsClient.getPingSeq(),
+      });
+    });
+
+    this.wsClient.onQueueChange((queuedHazardsCount) => {
+      this.updateState({ queuedHazardsCount });
+    });
+
+    this.ensureNotificationResponseListener();
+  }
+
+  public getState(): BackgroundLocationState {
+    return {
+      ...this.state,
+      telemetry: { ...this.state.telemetry },
+      config: { ...this.state.config },
+      hazards: [...this.state.hazards],
+    };
+  }
+
+  public subscribe(listener: BackgroundServiceListener): () => void {
+    this.listeners.add(listener);
+    listener(this.getState());
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public onAlert(listener: AlertListener): () => void {
+    return this.wsClient.onAlert(listener);
+  }
+
+  public onClear(listener: ClearListener): () => void {
+    return this.wsClient.onClear(listener);
+  }
+
+  public onHazards(listener: HazardsListener): () => void {
+    return this.wsClient.onHazards(listener);
+  }
+
+  public onError(listener: ErrorListener): () => void {
+    return this.wsClient.onError(listener);
+  }
+
+  public setLanguage(lang: DriverLanguage): void {
+    this.wsClient.setLanguage(lang);
+    this.updateState({ lang });
+  }
+
+  public reconnectNow(): void {
+    this.wsClient.reconnectNow();
+  }
+
+  public sendAck(
+    alert: AlertFrame,
+    playback: { played: boolean; playedAt: number }
+  ): boolean {
+    return this.wsClient.sendAck({
+      alertId: alert.alertId,
+      hazardId: alert.hazardId,
+      playedAt: playback.playedAt,
+      played: playback.played,
+    });
+  }
+
+  public async startDriving(): Promise<void> {
+    if (this.state.isDriving) {
+      return;
+    }
+
+    this.lastPingSentAt = 0;
+    this.lastPingPosition = null;
+    this.lastGoodHeading = null;
+    this.lastHazardEmittedAt = 0;
+    this.resetAccelerometerState();
+
+    this.updateState({
+      isDriving: true,
+      seq: 0,
+      lastHeartbeatTime: "Handshaking...",
+      hasGpsFix: false,
+      vehiclesAhead: 0,
+      hazards: [],
+      lastError: null,
+      lastHazardNotice: null,
+    });
+
+    this.wsClient.connect();
+
+    await this.setupPersistentNotification();
+    await this.startLocationTracking();
+    await this.startAccelerometerMonitoring();
+    this.startCadenceInterval();
+  }
+
+  public async stopDriving(): Promise<void> {
+    this.clearStage2Timers();
+    this.stopCadenceInterval();
+    this.stopAccelerometerMonitoring();
+    await this.stopLocationTracking();
+    await this.dismissPersistentNotification();
+
+    this.wsClient.disconnect();
+
+    this.lastPingSentAt = 0;
+    this.lastPingPosition = null;
+    this.lastGoodHeading = null;
+    this.resetAccelerometerState();
+
+    this.updateState({
+      isDriving: false,
+      hasGpsFix: false,
+      seq: 0,
+      vehiclesAhead: 0,
+      hazards: [],
+      queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+    });
+  }
+
+  /**
+   * Sends a manual hazard report. Deliberately omits `peak` and `durationMs`.
+   */
+  public sendManualHazard(manualKind: ManualKind): boolean {
+    const { lat, lon, heading, speed } = this.state.telemetry;
+    const payload: Omit<HazardFrame, "type"> = {
+      clientEventId: generateUuidV4(),
+      kind: "manual",
+      lat: Number(lat.toFixed(6)),
+      lon: Number(lon.toFixed(6)),
+      heading,
+      speed: Number(Math.max(0, speed).toFixed(2)),
+      gpsConfirmed: false,
+      manualKind,
+      detectedAt: Date.now(),
+    };
+
+    const sent = this.wsClient.sendHazard(payload);
+    this.updateState({
+      queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+      lastHazardNotice: sent
+        ? `Manual "${manualKind}" hazard sent`
+        : `Manual "${manualKind}" hazard queued (offline)`,
+    });
+    return sent;
+  }
+
+  /**
+   * Demo Tools: sends a realistic two-stage brake hazard:
+   * Stage 1 (`gpsConfirmed: false`) immediately, then Stage 2 (`gpsConfirmed: true`)
+   * 1.4s later with the exact same `clientEventId`.
+   */
+  public triggerDemoBrake(): void {
+    const config = this.wsClient.getConfig();
+    const peak = Number(Math.max(config.brakeThresholdMs2 + 2.4, 8.2).toFixed(2));
+    const durationMs = Math.max(config.brakeMinDurationMs + 150, 550);
+    this.emitTwoStageBrake(peak, durationMs, true, "Demo two-stage brake");
+  }
+
+  /**
+   * Demo Tools: sends a crash hazard using authoritative crash threshold.
+   */
+  public triggerDemoCrash(): boolean {
+    const config = this.wsClient.getConfig();
+    const peak = Number(
+      Math.min(80, Math.max(config.crashThresholdMs2 + 3.5, 42.5)).toFixed(2)
+    );
+    return this.emitCrashHazard(peak, 180, "Demo crash");
+  }
+
+  public async handleIncomingLocations(
+    locations: Location.LocationObject[]
+  ): Promise<void> {
+    if (!this.state.isDriving || locations.length === 0) {
+      return;
+    }
+
+    const latest = locations[locations.length - 1];
+    const lat = Number(latest.coords.latitude.toFixed(6));
+    const lon = Number(latest.coords.longitude.toFixed(6));
+
+    const rawAcc = latest.coords.accuracy;
+    const acc =
+      typeof rawAcc === "number" && Number.isFinite(rawAcc) && rawAcc >= 0
+        ? Number(rawAcc.toFixed(1))
+        : 999;
+
+    const rawSpeed = latest.coords.speed;
+    const speed =
+      typeof rawSpeed === "number" && Number.isFinite(rawSpeed) && rawSpeed >= 0
+        ? Number(rawSpeed.toFixed(2))
+        : 0;
+
+    // Heading rules: freeze last good heading when speed < 2.8 m/s;
+    // send `null` honestly when unknown.
+    let heading: number | null;
+    if (speed < HEADING_FREEZE_SPEED_MS) {
+      heading = this.lastGoodHeading;
+    } else {
+      const rawHeading = latest.coords.heading;
+      if (
+        typeof rawHeading === "number" &&
+        Number.isFinite(rawHeading) &&
+        rawHeading >= 0 &&
+        rawHeading < 360
+      ) {
+        heading = normalizeHeading(rawHeading);
+        this.lastGoodHeading = heading;
+      } else {
+        heading = this.lastGoodHeading;
+      }
+    }
+
+    const updatedTelemetry: LiveTelemetry = {
+      lat,
+      lon,
+      heading,
+      speed,
+      acc,
+    };
+
+    this.updateState({
+      telemetry: updatedTelemetry,
+      hasGpsFix: true,
+    });
+
+    const config = this.wsClient.getConfig();
+    if (acc > config.maxAccuracyM) {
+      return;
+    }
+
+    const now = Date.now();
+    const elapsedMs = now - this.lastPingSentAt;
+    const movedM = this.lastPingPosition
+      ? haversineDistanceM(
+          this.lastPingPosition.lat,
+          this.lastPingPosition.lon,
+          lat,
+          lon
+        )
+      : Number.POSITIVE_INFINITY;
+
+    if (
+      elapsedMs >= config.pingIntervalMs ||
+      movedM > config.pingDistanceM
+    ) {
+      this.emitPing(updatedTelemetry);
+    }
+  }
+
+  public async dispose(): Promise<void> {
+    await this.stopDriving();
+    if (this.notificationResponseSub) {
+      this.notificationResponseSub.remove();
+      this.notificationResponseSub = null;
+    }
+    this.listeners.clear();
+  }
+
+  private ensureNotificationResponseListener(): void {
+    if (Platform.OS === "web" || this.notificationResponseSub) {
+      return;
+    }
+
+    try {
+      Notifications.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowBanner: true,
+          shouldShowList: true,
+          shouldPlaySound: false,
+          shouldSetBadge: false,
+        }),
+      });
+
+      this.notificationResponseSub =
+        Notifications.addNotificationResponseReceivedListener((response) => {
+          if (response.actionIdentifier === STOP_DRIVING_ACTION) {
+            void this.stopDriving();
+          }
+        });
+    } catch {
+      // Ignore notification setup errors on unsupported runtimes
+    }
+  }
+
+  private async setupPersistentNotification(): Promise<void> {
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    try {
+      const currentPerms = await Notifications.getPermissionsAsync();
+      let granted = currentPerms.granted;
+      if (!granted) {
+        const requested = await Notifications.requestPermissionsAsync();
+        granted = requested.granted;
+      }
+
+      if (!granted) {
+        return;
+      }
+
+      if (!this.notificationsInitialized) {
+        if (Platform.OS === "android") {
+          await Notifications.setNotificationChannelAsync(
+            DRIVE_NOTIFICATION_CHANNEL,
+            {
+              name: "Dhundh Kavach Active Protection",
+              importance: Notifications.AndroidImportance.LOW,
+              vibrationPattern: [0],
+              enableVibrate: false,
+              showBadge: false,
+              lockscreenVisibility:
+                Notifications.AndroidNotificationVisibility.PUBLIC,
+            }
+          );
+        }
+
+        await Notifications.setNotificationCategoryAsync(
+          DRIVE_NOTIFICATION_CATEGORY,
+          [
+            {
+              identifier: STOP_DRIVING_ACTION,
+              buttonTitle: "Disconnect / Stop Driving",
+              options: {
+                isDestructive: true,
+                opensAppToForeground: false,
+              },
+            },
+          ]
+        );
+
+        this.notificationsInitialized = true;
+      }
+
+      await Notifications.scheduleNotificationAsync({
+        identifier: PERSISTENT_NOTIFICATION_ID,
+        content: {
+          title: "Dhundh Kavach Active — Monitoring Road Ahead",
+          body: "Monitoring road hazards & listening for V2V alerts.",
+          sticky: true,
+          autoDismiss: false,
+          categoryIdentifier: DRIVE_NOTIFICATION_CATEGORY,
+          data: { action: STOP_DRIVING_ACTION },
+        },
+        trigger:
+          Platform.OS === "android"
+            ? { channelId: DRIVE_NOTIFICATION_CHANNEL }
+            : null,
+      });
+    } catch {
+      // Ignore notification errors in headless/simulator environments
+    }
+  }
+
+  private async dismissPersistentNotification(): Promise<void> {
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    try {
+      await Notifications.dismissNotificationAsync(PERSISTENT_NOTIFICATION_ID);
+    } catch {
+      // Ignore dismiss failures
+    }
+  }
+
+  private async startLocationTracking(): Promise<void> {
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    try {
+      const fgPerm = await Location.requestForegroundPermissionsAsync();
+      if (!fgPerm.granted) {
+        return;
+      }
+
+      const config = this.wsClient.getConfig();
+      const watchIntervalMs = Math.max(500, Math.min(1_000, config.pingIntervalMs));
+
+      this.locationWatchSub = await Location.watchPositionAsync(
+        {
+          accuracy: Location.Accuracy.BestForNavigation,
+          timeInterval: watchIntervalMs,
+          distanceInterval: 0,
+        },
+        (location) => {
+          void this.handleIncomingLocations([location]);
+        }
+      );
+
+      const bgPerm = await Location.requestBackgroundPermissionsAsync().catch(
+        () => ({ granted: false })
+      );
+      if (bgPerm.granted && TaskManager.isTaskDefined(BG_LOCATION_TASK_NAME)) {
+        const alreadyStarted = await Location.hasStartedLocationUpdatesAsync(
+          BG_LOCATION_TASK_NAME
+        ).catch(() => false);
+
+        if (!alreadyStarted) {
+          await Location.startLocationUpdatesAsync(BG_LOCATION_TASK_NAME, {
+            accuracy: Location.Accuracy.BestForNavigation,
+            timeInterval: config.pingIntervalMs,
+            distanceInterval: config.pingDistanceM,
+            deferredUpdatesInterval: config.pingIntervalMs,
+            showsBackgroundLocationIndicator: true,
+            pausesUpdatesAutomatically: false,
+            foregroundService: {
+              notificationTitle: "Dhundh Kavach Active — Monitoring Road Ahead",
+              notificationBody: "Background GPS & fog collision shield running.",
+              notificationColor: "#16A34A",
+            },
+          });
+        }
+      }
+    } catch {
+      // Fallback cadence interval handles pings when GPS/TaskManager is unavailable
+    }
+  }
+
+  private async stopLocationTracking(): Promise<void> {
+    if (this.locationWatchSub) {
+      try {
+        this.locationWatchSub.remove();
+      } catch {
+        // Ignore watch removal errors
+      }
+      this.locationWatchSub = null;
+    }
+
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    try {
+      const started = await Location.hasStartedLocationUpdatesAsync(
+        BG_LOCATION_TASK_NAME
+      );
+      if (started) {
+        await Location.stopLocationUpdatesAsync(BG_LOCATION_TASK_NAME);
+      }
+    } catch {
+      // Ignore background task stop errors
+    }
+  }
+
+  private async startAccelerometerMonitoring(): Promise<void> {
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    try {
+      const available = await Accelerometer.isAvailableAsync();
+      if (!available) {
+        return;
+      }
+
+      Accelerometer.setUpdateInterval(ACCEL_UPDATE_INTERVAL_MS);
+      this.accelSub = Accelerometer.addListener(
+        (measurement: AccelerometerMeasurement) => {
+          this.handleAccelerometerSample(measurement);
+        }
+      );
+    } catch {
+      // Ignore unavailable accelerometer on emulators
+    }
+  }
+
+  private stopAccelerometerMonitoring(): void {
+    if (this.accelSub) {
+      try {
+        this.accelSub.remove();
+      } catch {
+        // Ignore unsubscribe errors
+      }
+      this.accelSub = null;
+    }
+    this.resetAccelerometerState();
+  }
+
+  private resetAccelerometerState(): void {
+    this.gravityEstimate = null;
+    this.brakeWindowStartMs = null;
+    this.brakeWindowPeakMs2 = 0;
+    this.brakeWindowEmitted = false;
+  }
+
+  private handleAccelerometerSample(sample: AccelerometerMeasurement): void {
+    if (!this.state.isDriving) {
+      return;
+    }
+
+    const ax = sample.x * GRAVITY_MS2;
+    const ay = sample.y * GRAVITY_MS2;
+    const az = sample.z * GRAVITY_MS2;
+
+    if (this.gravityEstimate === null) {
+      this.gravityEstimate = { x: ax, y: ay, z: az };
+      return;
+    }
+
+    // Estimate gravity vector with low-pass filter, then subtract it.
+    this.gravityEstimate = {
+      x: GRAVITY_FILTER_ALPHA * this.gravityEstimate.x + (1 - GRAVITY_FILTER_ALPHA) * ax,
+      y: GRAVITY_FILTER_ALPHA * this.gravityEstimate.y + (1 - GRAVITY_FILTER_ALPHA) * ay,
+      z: GRAVITY_FILTER_ALPHA * this.gravityEstimate.z + (1 - GRAVITY_FILTER_ALPHA) * az,
+    };
+
+    const lx = ax - this.gravityEstimate.x;
+    const ly = ay - this.gravityEstimate.y;
+    const lz = az - this.gravityEstimate.z;
+    const linearMagMs2 = Math.sqrt(lx * lx + ly * ly + lz * lz);
+
+    const config = this.wsClient.getConfig();
+    const now = Date.now();
+
+    if (linearMagMs2 >= config.crashThresholdMs2) {
+      if (now - this.lastHazardEmittedAt >= HAZARD_COOLDOWN_MS) {
+        const peak = Number(Math.min(80, linearMagMs2).toFixed(2));
+        this.emitCrashHazard(peak, ACCEL_UPDATE_INTERVAL_MS, "Accelerometer crash spike");
+      }
+      this.brakeWindowStartMs = null;
+      this.brakeWindowPeakMs2 = 0;
+      this.brakeWindowEmitted = false;
+      return;
+    }
+
+    if (linearMagMs2 >= config.brakeThresholdMs2) {
+      if (this.brakeWindowStartMs === null) {
+        this.brakeWindowStartMs = now;
+        this.brakeWindowPeakMs2 = linearMagMs2;
+        this.brakeWindowEmitted = false;
+      } else {
+        this.brakeWindowPeakMs2 = Math.max(this.brakeWindowPeakMs2, linearMagMs2);
+      }
+
+      const durationMs = now - this.brakeWindowStartMs;
+      if (
+        !this.brakeWindowEmitted &&
+        durationMs >= config.brakeMinDurationMs &&
+        now - this.lastHazardEmittedAt >= HAZARD_COOLDOWN_MS
+      ) {
+        this.brakeWindowEmitted = true;
+        const peak = Number(Math.min(80, this.brakeWindowPeakMs2).toFixed(2));
+        this.emitTwoStageBrake(
+          peak,
+          durationMs,
+          false,
+          `Accelerometer ${peak.toFixed(1)} m/s²`
+        );
+      }
+    } else {
+      this.brakeWindowStartMs = null;
+      this.brakeWindowPeakMs2 = 0;
+      this.brakeWindowEmitted = false;
+    }
+  }
+
+  private startCadenceInterval(): void {
+    this.stopCadenceInterval();
+
+    const intervalMs = Math.max(500, this.wsClient.getConfig().pingIntervalMs);
+    this.activePingIntervalMs = intervalMs;
+
+    this.fallbackInterval = setInterval(() => {
+      if (!this.state.isDriving) {
+        return;
+      }
+
+      const config = this.wsClient.getConfig();
+      const now = Date.now();
+      if (now - this.lastPingSentAt < config.pingIntervalMs - 100) {
+        return;
+      }
+
+      this.emitPing(this.state.telemetry);
+    }, intervalMs);
+  }
+
+  private stopCadenceInterval(): void {
+    if (this.fallbackInterval !== null) {
+      clearInterval(this.fallbackInterval);
+      this.fallbackInterval = null;
+    }
+  }
+
+  private emitPing(snapshot: LiveTelemetry): void {
+    const config = this.wsClient.getConfig();
+    if (snapshot.acc > config.maxAccuracyM) {
+      return;
+    }
+
+    const sent = this.wsClient.sendPing({
+      lat: Number(snapshot.lat.toFixed(6)),
+      lon: Number(snapshot.lon.toFixed(6)),
+      heading: snapshot.heading,
+      speed: Number(Math.max(0, Math.min(60, snapshot.speed)).toFixed(2)),
+      acc: Number(Math.max(0, Math.min(500, snapshot.acc)).toFixed(1)),
+    });
+
+    if (sent) {
+      const now = Date.now();
+      this.lastPingSentAt = now;
+      this.lastPingPosition = { lat: snapshot.lat, lon: snapshot.lon };
+      this.updateState({
+        seq: this.wsClient.getPingSeq(),
+        queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+        lastHeartbeatTime: new Date(now).toLocaleTimeString(),
+      });
+    }
+  }
+
+  private emitTwoStageBrake(
+    peak: number,
+    durationMs: number,
+    forceStage2Confirm: boolean,
+    sourceLabel: string
+  ): void {
+    const now = Date.now();
+    const clientEventId = generateUuidV4();
+    const speedAtStage1 = this.state.telemetry.speed;
+    const snapshot = { ...this.state.telemetry };
+
+    const stage1Sent = this.wsClient.sendHazard({
+      clientEventId,
+      kind: "brake",
+      lat: Number(snapshot.lat.toFixed(6)),
+      lon: Number(snapshot.lon.toFixed(6)),
+      heading: snapshot.heading,
+      speed: Number(Math.max(0, snapshot.speed).toFixed(2)),
+      peak,
+      durationMs: Math.round(durationMs),
+      gpsConfirmed: false,
+      detectedAt: now,
+    });
+
+    this.lastHazardEmittedAt = now;
+    this.updateState({
+      queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+      lastHazardNotice: stage1Sent
+        ? `Stage 1 brake sent (${sourceLabel})`
+        : `Stage 1 brake queued offline (${sourceLabel})`,
+    });
+
+    // Stage 2: check GPS speed drop ~1.4s later and resend with identical clientEventId.
+    const timer = setTimeout(() => {
+      this.stage2Timers.delete(timer);
+      if (!this.state.isDriving) {
+        return;
+      }
+
+      const current = this.state.telemetry;
+      const speedDropMs = speedAtStage1 - current.speed;
+      const gpsConfirmed =
+        forceStage2Confirm || speedDropMs >= STAGE2_GPS_SPEED_DROP_MS;
+
+      if (!gpsConfirmed) {
+        return;
+      }
+
+      const stage2Sent = this.wsClient.sendHazard({
+        clientEventId,
+        kind: "brake",
+        lat: Number(current.lat.toFixed(6)),
+        lon: Number(current.lon.toFixed(6)),
+        heading: current.heading,
+        speed: Number(Math.max(0, current.speed).toFixed(2)),
+        peak,
+        durationMs: Math.round(durationMs),
+        gpsConfirmed: true,
+        detectedAt: now,
+      });
+
+      this.updateState({
+        queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+        lastHazardNotice: stage2Sent
+          ? `Stage 2 GPS-confirmed brake sent (${clientEventId.slice(0, 8)})`
+          : `Stage 2 brake queued offline (${clientEventId.slice(0, 8)})`,
+      });
+    }, STAGE2_CONFIRM_DELAY_MS);
+
+    this.stage2Timers.add(timer);
+  }
+
+  private emitCrashHazard(
+    peak: number,
+    durationMs: number,
+    sourceLabel: string
+  ): boolean {
+    const now = Date.now();
+    const snapshot = this.state.telemetry;
+
+    const sent = this.wsClient.sendHazard({
+      clientEventId: generateUuidV4(),
+      kind: "crash",
+      lat: Number(snapshot.lat.toFixed(6)),
+      lon: Number(snapshot.lon.toFixed(6)),
+      heading: snapshot.heading,
+      speed: Number(Math.max(0, snapshot.speed).toFixed(2)),
+      peak,
+      durationMs: Math.round(durationMs),
+      gpsConfirmed: false,
+      detectedAt: now,
+    });
+
+    this.lastHazardEmittedAt = now;
+    this.updateState({
+      queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+      lastHazardNotice: sent
+        ? `Crash hazard sent (${sourceLabel})`
+        : `Crash hazard queued offline (${sourceLabel})`,
+    });
+    return sent;
+  }
+
+  private clearStage2Timers(): void {
+    for (const timer of this.stage2Timers) {
+      clearTimeout(timer);
+    }
+    this.stage2Timers.clear();
+  }
+
+  private updateState(patch: Partial<BackgroundLocationState>): void {
+    this.state = {
+      ...this.state,
+      ...patch,
+    };
+    const snapshot = this.getState();
+    for (const listener of this.listeners) {
+      listener(snapshot);
+    }
+  }
+}
+
+export const backgroundLocationService = new BackgroundLocationService();
+
+if (Platform.OS !== "web") {
+  try {
+    if (!TaskManager.isTaskDefined(BG_LOCATION_TASK_NAME)) {
+      TaskManager.defineTask<BackgroundLocationTaskData>(
+        BG_LOCATION_TASK_NAME,
+        async ({ data, error }) => {
+          if (error) {
+            return;
+          }
+          const locations = data?.locations;
+          if (locations && locations.length > 0) {
+            await backgroundLocationService.handleIncomingLocations(locations);
+          }
+        }
+      );
+    }
+  } catch {
+    // Ignore TaskManager top-level registration failures on unsupported hosts
+  }
+}
+
+export type { AlertFrame, ClearFrame };

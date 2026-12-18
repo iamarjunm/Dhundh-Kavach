@@ -1,0 +1,76 @@
+.fogPlume {
+  background:
+    radial-gradient(ellipse at 22% 40%, rgba(255, 255, 255, 0.44), transparent 56%),
+    radial-gradient(ellipse at 74% 58%, rgba(241, 245, 249, 0.42), transparent 58%);
+  animation: dkFogDrift 13s linear infinite alternate;
+}
+
+@keyframes dkFogDrift {
+  0% {
+    transform: translateX(-3%);
+  }
+  100% {
+    transform: translateX(3%);
+  }
+}
+
+.headlightCone {
+  clip-path: polygon(0 36%, 100% 0%, 100% 100%, 0 64%);
+  background: linear-gradient(
+    90deg,
+    rgba(254, 240, 138, 0.48) 0%,
+    rgba(254, 240, 138, 0.14) 65%,
+    transparent 100%
+  );
+}
+
+.v2vRing {
+  animation: dkPulseRing 1.25s ease-out infinite;
+}
+
+@keyframes dkPulseRing {
+  0% {
+    transform: scale(0.72);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+.radarWave {
+  animation: dkRadarWave 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.radarWaveDelayed {
+  animation: dkRadarWave 1.6s cubic-bezier(0.16, 1, 0.3, 1) 0.25s forwards;
+}
+
+@keyframes dkRadarWave {
+  0% {
+    transform: translate(-50%, -50%) scale(0.15);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(4.5);
+    opacity: 0;
+  }
+}
+
+.collisionShake {
+  animation: dkShake 0.32s ease-in-out 2;
+}
+
+@keyframes dkShake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-3px) rotate(-2deg);
+  }
+  75% {
+    transform: translateX(3px) rotate(2deg);
+  }
+}

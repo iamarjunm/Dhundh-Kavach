@@ -1,0 +1,22 @@
+{
+  "name": "@dhundh-kavach/shared",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./schemas.ts",
+  "types": "./schemas.ts",
+  "exports": {
+    ".": "./schemas.ts",
+    "./schemas": "./schemas.ts",
+    "./schemas.json": "./schemas.json"
+  },
+  "scripts": {
+    "mock-ws": "node mock-ws-server.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}

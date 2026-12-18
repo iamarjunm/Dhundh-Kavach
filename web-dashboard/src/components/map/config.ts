@@ -1,0 +1,93 @@
+import type { BoundingBox } from "@dhundh-kavach/shared";
+
+export const WSS_URL: string =
+  process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || "ws://localhost:8080";
+
+export const AMAZON_LOCATION_MAP_NAME: string =
+  process.env.NEXT_PUBLIC_AMAZON_LOCATION_MAP_NAME ||
+  process.env.AMAZON_LOCATION_MAP_NAME ||
+  "dhundh-kavach-map";
+
+export const AMAZON_LOCATION_API_KEY: string =
+  process.env.NEXT_PUBLIC_AMAZON_LOCATION_API_KEY ||
+  process.env.AMAZON_LOCATION_API_KEY ||
+  "";
+
+export const AMAZON_LOCATION_REGION: string =
+  process.env.NEXT_PUBLIC_AMAZON_LOCATION_REGION ||
+  process.env.AMAZON_LOCATION_REGION ||
+  "ap-south-1";
+
+// [lng, lat] for MapLibre GL JS (Greater Noida / Yamuna Expressway sector)
+export const CORRIDOR_CENTER: [number, number] = [77.51234, 28.43217];
+
+// Zoom 11.2 keeps initial viewport well inside 1° × 1° so BBOX_TOO_LARGE never fires
+export const CORRIDOR_DEFAULT_ZOOM = 11.2;
+
+// [south, west, north, east] — 0.24° × 0.28°
+export const DEFAULT_CONTROL_BBOX: BoundingBox = [28.32, 77.38, 28.56, 77.66];
+
+export const CONTROL_HEARTBEAT_INTERVAL_MS = 240_000;
+export const CONTROL_SUBSCRIBE_INTERVAL_MS = 1_000;
+
+export const CORRIDOR_GEO_BOUNDS = {
+  minLat: 27.12,
+  maxLat: 28.62,
+  minLng: 77.28,
+  maxLng: 78.12,
+} as const;
+
+function roundCoord(value: number): number {
+  return Number(value.toFixed(5));
+}
+
+/**
+ * Clamps a [south, west, north, east] bounding box around its center so neither
+ * latitude span nor longitude span exceeds `maxSpanDeg` (default 0.95°, safely
+ * under the Protocol v1.1 1° × 1° limit).
+ */
+export function clampBboxToLimit(
+  bbox: BoundingBox,
+  maxSpanDeg = 0.95
+): BoundingBox {
+  let [south, west, north, east] = bbox;
+
+  // Ensure proper ordering
+  if (south > north) {
+    [south, north] = [north, south];
+  }
+  if (west > east) {
+    [west, east] = [east, west];
+  }
+
+  const safeSpan = Math.max(0.01, Math.min(maxSpanDeg, 0.99));
+
+  const latSpan = north - south;
+  if (latSpan > safeSpan) {
+    const centerLat = (south + north) / 2;
+    south = Math.max(-90, centerLat - safeSpan / 2);
+    north = Math.min(90, centerLat + safeSpan / 2);
+  }
+
+  const lonSpan = east - west;
+  if (lonSpan > safeSpan) {
+    const centerLon = (west + east) / 2;
+    west = Math.max(-180, centerLon - safeSpan / 2);
+    east = Math.min(180, centerLon + safeSpan / 2);
+  }
+
+  return [
+    roundCoord(south),
+    roundCoord(west),
+    roundCoord(north),
+    roundCoord(east),
+  ];
+}
+
+export function getAmazonLocationStyleUrl(): string | null {
+  const trimmedKey = AMAZON_LOCATION_API_KEY.trim();
+  if (!trimmedKey || trimmedKey === "your-amazon-location-api-key") {
+    return null;
+  }
+  return `https://maps.geo.${AMAZON_LOCATION_REGION}.amazonaws.com/maps/v0/maps/${AMAZON_LOCATION_MAP_NAME}/style-descriptor?key=${trimmedKey}`;
+}

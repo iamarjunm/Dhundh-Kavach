@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name": "Dhundh Kavach",
+    "slug": "dhundh-kavach",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "UIBackgroundModes": [
+          "location",
+          "audio"
+        ],
+        "NSLocationWhenInUseUsageDescription": "Dhundh Kavach streams GPS speed and coordinates to warn nearby drivers in dense fog.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Dhundh Kavach monitors road hazards and broadcasts sudden braking even when your screen is locked."
+      }
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#050811"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "POST_NOTIFICATIONS"
+      ]
+    }
+  }
+}

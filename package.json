@@ -1,0 +1,18 @@
+{
+  "name": "dhundh-kavach",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dhundh Kavach frontend-only monorepo (shared WebSocket contracts, React Native mobile app, Next.js web dashboard)",
+  "workspaces": [
+    "shared",
+    "mobile-app",
+    "web-dashboard"
+  ],
+  "scripts": {
+    "mock-ws": "node shared/mock-ws-server.js",
+    "dev:web": "npm --workspace=@dhundh-kavach/web-dashboard run dev",
+    "build:web": "npm --workspace=@dhundh-kavach/web-dashboard run build",
+    "dev:mobile": "npm --workspace=@dhundh-kavach/mobile-app run start",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}
