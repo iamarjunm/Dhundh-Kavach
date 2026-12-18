@@ -192,8 +192,11 @@ export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
       cornerLimited: veh.cornerLimited(v.speed, R, cls, null),
       // The speed at which this vehicle could stop inside what its driver can
       // actually see, on this bend. Null when visibility is unknown.
-      safeSpeedKmh: visibilityM == null ? null
-        : Math.round(stop.safeSpeedForVisibilityMs(visibilityM, cls, 'fog', R) * 3.6)
+      // With no visibility reading, fall back to what the bend and the road
+      // allow. A driver should never be shown "unknown".
+      safeSpeedKmh: Math.round(
+        stop.safeSpeedForVisibilityMs(visibilityM ?? Infinity, cls, 'fog', R) * 3.6),
+      safeSpeedBasis: visibilityM == null ? 'road' : 'visibility'
     });
   }
   return out;
@@ -261,6 +264,7 @@ export function alertFrame(hazard, r, lang) {
     roadClass: r.roadClass,
     cornerLimited: r.cornerLimited,
     safeSpeedKmh: r.safeSpeedKmh,
+    safeSpeedBasis: r.safeSpeedBasis,
     confidence: Number((hazard.confidence ?? CONFIG.confidenceAlertFloor).toFixed(2)),
     reports: hazard.reports ?? 1,
     lat: hazard.lat, lon: hazard.lon,

@@ -17,10 +17,15 @@ async function allow(event, connId, bucket) {
   const spec = CONFIG.rateLimits[bucket];
   if (!spec) return true;
   const [limit, windowMs] = spec;
-  const { allowed } = await store.rateLimit(connId, bucket, limit, windowMs);
+  const { allowed, ttlMs } = await store.rateLimit(connId, bucket, limit, windowMs);
   if (!allowed && bucket !== 'ping' && bucket !== 'ack') {
-    await send(event, connId, err('RATE_LIMITED',
-      `${bucket} limited to ${limit} per ${windowMs / 1000}s`, true));
+    // Tell the client when it may try again, so it can show a countdown
+    // instead of a dead button.
+    await send(event, connId, {
+      ...err('RATE_LIMITED', `${bucket} limited to ${limit} per ${windowMs / 1000}s`, true),
+      retryAfterMs: ttlMs ?? windowMs,
+      limit, windowMs, bucket
+    });
   }
   return allowed;
 }
@@ -257,8 +262,18 @@ async function onHazard(event, connId, conn, m) {
   if (m.kind === 'manual' && !['accident','stopped','object','fog'].includes(m.manualKind)) {
     await send(event, connId, err('BAD_PAYLOAD', 'manualKind required for manual')); return ok();
   }
-  if (!(await allow(event, connId, 'hazard'))) return ok();
-  if (m.kind === 'manual' && !(await allow(event, connId, 'manual'))) return ok();
+  // A crash is never rate limited. The limit exists to stop prank spam, and a
+  // vehicle in stop-go traffic or a cascade can legitimately report six brakes
+  // in a minute - and then actually crash. Dropping that is the worst thing
+  // this system could do. A crash still passes idempotency, the plausibility
+  // checks and the global flood guard; it simply is not counted against the
+  // ordinary hazard budget.
+  if (m.kind !== 'crash') {
+    if (!(await allow(event, connId, 'hazard'))) return ok();
+    if (m.kind === 'manual' && !(await allow(event, connId, 'manual'))) return ok();
+  } else if (!(await allow(event, connId, 'crash'))) {
+    return ok();
+  }
 
   // A vehicle mid-turn cannot say what is "ahead", and one that has just turned
   // round would otherwise alert the carriageway it just left.
@@ -334,7 +349,14 @@ async function onHazard(event, connId, conn, m) {
   // ---- persist after ----
   await ddb.putHazard(hazard);
   await send(event, connId, {
-    type: 'hazardAck', accepted: true, hazardId: hazard.hazardId, alerted: delivered
+    type: 'hazardAck', accepted: true, hazardId: hazard.hazardId, alerted: delivered,
+    // "accepted but nobody told" is the normal case on a quiet road or a
+    // repeat report, and is indistinguishable from a failure without this.
+    reason: delivered > 0 ? 'delivered'
+      : recipients.length === 0 ? 'none_behind'
+      : fresh.length === 0 ? 'already_warned'
+      : 'delivery_failed',
+    behind: recipients.length
   });
 
   console.log(JSON.stringify({

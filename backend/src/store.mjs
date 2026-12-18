@@ -285,8 +285,9 @@ export async function rateLimit(connId, bucket, limit, windowMs) {
   const r = redis();
   const key = RL(connId, bucket);
   const n = await r.incr(key);
-  if (n === 1) await r.pexpire(key, windowMs);
-  return { allowed: n <= limit, count: n };
+  if (n === 1) { await r.pexpire(key, windowMs); return { allowed: true, count: n, ttlMs: windowMs }; }
+  const ttlMs = await r.pttl(key);
+  return { allowed: n <= limit, count: n, ttlMs: ttlMs > 0 ? ttlMs : windowMs };
 }
 
 // --- heading history, for U-turn and roundabout detection ------------------

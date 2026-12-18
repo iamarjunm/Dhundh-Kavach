@@ -85,6 +85,9 @@ export const CONFIG = {
   rateLimits: {
     ping:   [2,  1000],
     hazard: [6,  60000],
+    // Crashes get their own, far looser budget: enough to stop a wedged
+    // sensor flooding us, nowhere near tight enough to drop a real one.
+    crash:  [20, 60000],
     manual: [1,  30000],
     ack:    [10, 60000],
     subscribe: [1, 1000],
