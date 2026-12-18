@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fog Pile-up Simulator</title>
+<style>
+  :root{--bg:#0b0e13;--panel:#141922;--line:#242c38;--ink:#e8eef5;--dim:#8b96a5;
+    --accent:#58a6ff;--good:#3fb950;--warn:#d29922;--crit:#f85149;
+    --mono:ui-monospace,"SF Mono",Menlo,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:18px}
+  h1{font-size:20px;margin:0 0 2px}
+  .sub{color:var(--dim);font-size:13px;margin-bottom:16px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+  .panel h2{font:600 11.5px system-ui;letter-spacing:.09em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  .ctrls{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px}
+  label{display:block;font-size:12px;color:var(--dim);margin-bottom:5px}
+  label b{color:var(--ink);font:600 12px var(--mono)}
+  input[type=range]{width:100%;accent-color:var(--accent)}
+  .btns{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}
+  button{background:#1d242e;border:1px solid var(--line);color:var(--ink);border-radius:8px;
+    padding:10px 16px;font:600 13px system-ui;cursor:pointer;min-height:40px}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121f}
+  .run{margin-bottom:13px}
+  .run h3{font:600 14px system-ui;margin:0 0 3px;display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+  .run h3 span{font:12px var(--mono);color:var(--dim)}
+  .road{position:relative;height:62px;border-radius:9px;background:#0d1117;
+    border:1px solid var(--line);overflow:hidden}
+  .fog{position:absolute;inset:0;background:linear-gradient(90deg,
+    rgba(200,210,220,.10),rgba(200,210,220,.19),rgba(200,210,220,.10));pointer-events:none}
+  .edge{position:absolute;left:0;right:0;height:1px;background:var(--line)}
+  .car{position:absolute;top:22px;height:17px;border-radius:3px;transition:left .06s linear}
+  .car.ok{background:#2f3a49;border:1px solid #4a5668}
+  .haz{position:absolute;top:8px;width:3px;height:46px;background:var(--crit);opacity:.85}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-top:14px}
+  .stat{background:#0d1117;border:1px solid var(--line);border-radius:9px;padding:12px}
+  .stat .k{font-size:11.5px;color:var(--dim);margin-bottom:6px}
+  .stat .vv{display:flex;gap:14px;align-items:baseline}
+  .stat .a{font:700 24px var(--mono);color:var(--dim)}
+  .stat .b{font:700 24px var(--mono);color:var(--good)}
+  .stat .b.bad{color:var(--crit)}
+  .stat .lbl{font-size:10.5px;color:var(--dim)}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--dim);margin-top:10px}
+  .sw{display:inline-block;width:16px;height:11px;border-radius:2px;vertical-align:middle;margin-right:6px}
+  .note{background:#1a1410;border:1px solid #4a3a1a;border-radius:9px;padding:12px 14px;
+    font-size:12.5px;color:#e8d5a8;margin-top:14px}
+  .note b{color:#ffd79a}
+  .clock{font:12px var(--mono);color:var(--dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Fog pile-up simulator</h1>
+  <div class="sub">The same road twice. Identical seed, identical drivers, identical physics. The only difference is whether the warning is acted on.</div>
+
+  <div class="panel">
+    <h2>Set up the road</h2>
+    <div class="ctrls">
+      <div><label>Vehicles <b id="lCars">50</b></label><input id="cars" type="range" min="10" max="80" value="50"></div>
+      <div><label>Fog visibility <b id="lVis">40 m</b></label><input id="vis" type="range" min="15" max="150" value="40"></div>
+      <div><label>Speed <b id="lSpd">80 km/h</b></label><input id="spd" type="range" min="40" max="110" value="80"></div>
+      <div><label>Following gap <b id="lGap">55 m</b></label><input id="gap" type="range" min="25" max="100" value="55"></div>
+      <div><label>Reaction, median <b id="lRct">1.5 s</b></label><input id="rct" type="range" min="8" max="30" value="15"></div>
+      <div><label>Vehicles with the app <b id="lAdo">100%</b></label><input id="ado" type="range" min="0" max="100" value="100"></div>
+      <div><label>Seed <b id="lSeed">42</b></label><input id="seed" type="range" min="1" max="200" value="42"></div>
+    </div>
+    <div class="btns">
+      <button id="run" class="primary">Run both</button>
+      <button id="replay" disabled>Replay</button>
+      <span class="clock" id="clock" style="align-self:center"></span>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="run">
+      <h3>Without Dhundh Kavach <span id="h1">drivers brake only when they see the vehicle ahead</span></h3>
+      <div class="road" id="roadA"><div class="fog"></div></div>
+    </div>
+    <div class="run">
+      <h3>With Dhundh Kavach <span id="h2">warned vehicles ease off early</span></h3>
+      <div class="road" id="roadB"><div class="fog"></div></div>
+    </div>
+    <div class="legend">
+      <span><span class="sw" style="background:var(--crit)"></span>lead vehicle that braked</span>
+      <span><span class="sw" style="background:#8b2c28"></span>crashed</span>
+      <span><span class="sw" style="background:var(--accent)"></span>warned, slowing</span>
+      <span><span class="sw" style="background:#2f3a49;border:1px solid #4a5668"></span>no app</span>
+    </div>
+    <div class="stats" id="stats"></div>
+    <div class="note" id="note" hidden></div>
+  </div>
+</div>
+
+<script type="module">
+import { simulate, buildFleet, alertSchedule } from './sim.js';
+
+const $ = id => document.getElementById(id);
+const opts = () => ({
+  count: +$('cars').value, visibilityM: +$('vis').value, speedKmh: +$('spd').value,
+  gapM: +$('gap').value, reactionS: +$('rct').value / 10, seed: +$('seed').value
+});
+const sync = () => {
+  $('lCars').textContent = $('cars').value;
+  $('lVis').textContent = $('vis').value + ' m';
+  $('lSpd').textContent = $('spd').value + ' km/h';
+  $('lGap').textContent = $('gap').value + ' m';
+  $('lRct').textContent = (+$('rct').value / 10).toFixed(1) + ' s';
+  $('lAdo').textContent = $('ado').value + '%';
+  $('lSeed').textContent = $('seed').value;
+};
+['cars','vis','spd','gap','rct','ado','seed'].forEach(id => $(id).oninput = sync);
+sync();
+
+let last = null, timer = null;
+
+function drawFrame(road, frame, min, span, carW) {
+  const w = road.clientWidth;
+  road.querySelectorAll('.car,.haz').forEach(e => e.remove());
+  frame.forEach((c, i) => {
+    const el = document.createElement('div');
+    el.className = 'car';
+    el.style.width = carW + 'px';
+    el.style.left = ((c.x - min) / span) * (w - carW) + 'px';
+    el.style.background = i === 0 ? 'var(--crit)'
+      : c.crashed ? '#8b2c28'
+      : c.warned ? 'var(--accent)'
+      : '#2f3a49';
+    el.style.border = c.hasApp ? 'none' : '1px solid #4a5668';
+    el.style.opacity = c.crashed ? '0.95' : '1';
+    road.appendChild(el);
+  });
+}
+
+function play(a, b) {
+  clearInterval(timer);
+  const all = [...a.frames.flat(), ...b.frames.flat()].map(c => c.x);
+  const min = Math.min(...all), span = Math.max(1, Math.max(...all) - min);
+  const carW = Math.max(5, Math.min(14, (($('roadA').clientWidth) / (opts().count * 1.9))));
+  let i = 0;
+  const n = Math.max(a.frames.length, b.frames.length);
+  timer = setInterval(() => {
+    if (i >= n) { clearInterval(timer); $('clock').textContent = 'run complete'; return; }
+    drawFrame($('roadA'), a.frames[Math.min(i, a.frames.length - 1)], min, span, carW);
+    drawFrame($('roadB'), b.frames[Math.min(i, b.frames.length - 1)], min, span, carW);
+    $('clock').textContent = `t = ${(i * 0.1).toFixed(1)} s`;
+    i++;
+  }, 40);
+}
+
+function stat(k, av, bv, better) {
+  return `<div class="stat"><div class="k">${k}</div><div class="vv">
+    <div><div class="a">${av}</div><div class="lbl">without</div></div>
+    <div><div class="b ${better ? '' : 'bad'}">${bv}</div><div class="lbl">with the app</div></div>
+  </div></div>`;
+}
+
+$('run').onclick = () => {
+  const o = opts(), adoption = +$('ado').value / 100;
+  const base = { ...o, adoption: 1.0 };
+
+  // Run A and B share everything: same seed, same drivers, same vehicle mix.
+  // Only whether alerts are acted on differs.
+  const a = simulate(base, false);
+  const fleetB = buildFleet({ ...o, adoption });
+  const b = simulate({ ...o, adoption }, true, alertSchedule(fleetB, {}));
+
+  // Mark which vehicles were warned, for the colour.
+  for (const f of b.frames) f.forEach((c, i) => { c.warned = b.cars[i]?.alertedAt != null; });
+
+  const equipped = b.withApp;
+  const better = b.collisions < a.collisions;
+  $('stats').innerHTML =
+    stat('Vehicles that crashed', a.collisions, b.collisions, better) +
+    stat('Vehicles with the app', 0, equipped, true) +
+    stat('Warning before the hazard', a.seeOnlyWarningS.toFixed(1) + ' s',
+         (b.avgWarningS > 0 ? b.avgWarningS.toFixed(1) : '0.0') + ' s', b.avgWarningS > a.seeOnlyWarningS) +
+    stat('Alert delay', 'none', '0.95 s', true);
+
+  const note = $('note');
+  if (!better && adoption < 1) {
+    note.hidden = false;
+    note.innerHTML = `<b>Partial adoption shows no benefit here, and that is an open question, not a result.</b>
+      Early slowing by a few vehicles creates speed differences for traffic that was never warned, which is a real
+      concern with partly deployed systems. But this model is not calibrated: at ${o.gapM} m and ${o.speedKmh} km/h a
+      following driver needs roughly ${Math.round(o.speedKmh/3.6*1.5 + (o.speedKmh/3.6)**2/(2*7))} m to stop, so some
+      collisions here are unavoidable whatever the warning. Do not quote these partial-adoption numbers.`;
+  } else if (!better) {
+    note.hidden = false;
+    note.innerHTML = `<b>No improvement at these settings.</b> Try a larger following gap: when the gap is smaller
+      than the stopping distance, a collision is arithmetically unavoidable no matter how early the warning arrives.`;
+  } else { note.hidden = true; }
+
+  last = { a, b };
+  $('replay').disabled = false;
+  play(a, b);
+};
+$('replay').onclick = () => last && play(last.a, last.b);
+</script>
+</body>
+</html>
