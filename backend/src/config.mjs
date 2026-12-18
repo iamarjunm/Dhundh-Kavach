@@ -15,7 +15,7 @@ export const CONFIG = {
   // Alerting
   alertRadiusM: 1000,
   headingToleranceDeg: 35,
-  distanceBuckets: [1000, 700, 500, 300, 150],
+  distanceBuckets: [50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000],
 
   // Fog
   fogMode: false,

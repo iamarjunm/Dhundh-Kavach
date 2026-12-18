@@ -53,11 +53,20 @@ export function neighbourCells(lat, lon) {
   return out;
 }
 
-// Smallest bucket at or above the distance. Buckets may be given in any order.
+/**
+ * The bucket whose spoken distance is closest to the real one.
+ * Rounding up announced a hazard as further away than it is, which is the
+ * dangerous direction; rounding always down understates it enough to sound
+ * wrong. Nearest keeps the error symmetric and under half a step.
+ */
 export function bucketFor(distanceM, buckets) {
   const asc = [...buckets].sort((a, b) => a - b);
-  for (const b of asc) if (distanceM <= b) return b;
-  return asc.at(-1);
+  let best = asc.at(0), bestErr = Math.abs(distanceM - best);
+  for (const b of asc) {
+    const err = Math.abs(distanceM - b);
+    if (err < bestErr) { best = b; bestErr = err; }
+  }
+  return best;
 }
 
 export function urgencyFor(distanceM, kind, confidence) {
