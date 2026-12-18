@@ -5,14 +5,18 @@
 // between the room needed and the room available, not the metres on their own.
 
 import { CONFIG } from './config.mjs';
+import * as veh from './vehicle.mjs';
+import * as road from './road.mjs';
 
-// Comfortable emergency deceleration on a wet or foggy road, m/s^2.
-export const DECEL = { car: 6.5, truck: 4.2, bus: 4.5, motorcycle: 5.5 };
-
-/** Metres needed to stop from `speedMs`, including the driver's reaction. */
-export function stoppingDistanceM(speedMs, vehicleClass = 'car', reactionS = null) {
-  const a = DECEL[vehicleClass] ?? DECEL.car;
+/**
+ * Metres needed to stop, including the driver's reaction. On a bend the grip
+ * spent cornering is unavailable for braking, so the same speed needs more
+ * room - which is exactly where sight distance is worst.
+ */
+export function stoppingDistanceM(speedMs, vehicleClass = 'car', reactionS = null, radiusM = Infinity, surface = 'fog') {
+  const a = veh.brakingOnCurve(speedMs, radiusM, vehicleClass, surface);
   const t = reactionS ?? CONFIG.assumedReactionS;
+  if (a <= 0.01) return Infinity;
   return speedMs * t + (speedMs * speedMs) / (2 * a);
 }
 
@@ -22,8 +26,8 @@ export function stoppingDistanceM(speedMs, vehicleClass = 'car', reactionS = nul
  *   1-1.5 can stop, but with little to spare
  *   > 2.5 comfortable
  */
-export function stoppingMargin(distanceM, speedMs, vehicleClass = 'car') {
-  const need = stoppingDistanceM(speedMs, vehicleClass);
+export function stoppingMargin(distanceM, speedMs, vehicleClass = 'car', radiusM = Infinity) {
+  const need = stoppingDistanceM(speedMs, vehicleClass, null, radiusM);
   if (need <= 0) return Infinity;
   return distanceM / need;
 }
@@ -37,10 +41,14 @@ export function timeToHazardS(distanceM, speedMs) {
  * Urgency from physics rather than from a fixed distance.
  * A crash is always critical: there is a stopped obstacle, not a slowing one.
  */
-export function urgencyFor(distanceM, speedMs, vehicleClass, kind, confidence) {
+export function urgencyFor(distanceM, speedMs, vehicleClass, kind, confidence, radiusM = Infinity) {
   if (kind === 'crash') return 'critical';
 
-  const margin = stoppingMargin(distanceM, speedMs, vehicleClass);
+  // Already at the limit just holding the bend: there is no braking in reserve,
+  // so this is critical whatever the distance says.
+  if (veh.cornerLimited(speedMs, radiusM, vehicleClass)) return 'critical';
+
+  const margin = stoppingMargin(distanceM, speedMs, vehicleClass, radiusM);
   const tth = timeToHazardS(distanceM, speedMs);
 
   // Not enough room, or almost no time: nothing else matters.
@@ -60,11 +68,55 @@ export function urgencyFor(distanceM, speedMs, vehicleClass, kind, confidence) {
  * what stops every warned vehicle slowing by the same amount and becoming an
  * obstacle for traffic that was never warned.
  */
-export function advisedSpeedMs(distanceM, speedMs, vehicleClass = 'car') {
-  const a = DECEL[vehicleClass] ?? DECEL.car;
+export function advisedSpeedMs(distanceM, speedMs, vehicleClass = 'car', radiusM = Infinity) {
+  const a = veh.brakingOnCurve(speedMs, radiusM, vehicleClass, 'fog');
+  if (a <= 0.01) return 0;
   const t = CONFIG.assumedReactionS;
   // Target the speed from which this distance IS a comfortable stop.
   const usable = Math.max(0, distanceM / CONFIG.targetMargin);
   const v = -a * t + Math.sqrt(Math.max(0, (a * t) ** 2 + 2 * a * usable));
   return Math.max(0, Math.min(speedMs, v));
+}
+
+/**
+ * The fastest a vehicle may travel and still stop inside what the driver can
+ * see. This is the rule that actually governs fog: a single visibility
+ * threshold treats 900 m of shallow fog like 40 m of very dense fog, and they
+ * are not remotely the same drive.
+ *
+ * Solves  v*t + v^2/(2a) = usable  for v, where usable is the sight distance
+ * less a safety margin.
+ */
+export function safeSpeedForVisibilityMs(visibilityM, vehicleClass = 'car', surface = 'fog', radiusM = Infinity, roadLimitKmh = null) {
+  const t = CONFIG.assumedReactionS;
+  const a = veh.maxDecel(vehicleClass, surface);
+
+  // Visibility limit: stop inside what you can see, with a margin.
+  let v = Infinity;
+  if (Number.isFinite(visibilityM) && visibilityM > 0) {
+    const usable = visibilityM / CONFIG.visibilityMargin;
+    v = -a * t + Math.sqrt(Math.max(0, (a * t) ** 2 + 2 * a * usable));
+  }
+
+  // The bend has its own limit, whatever the visibility.
+  const curveKmh = road.curveDesignSpeedKmh(radiusM);
+  if (Number.isFinite(curveKmh)) v = Math.min(v, curveKmh / 3.6);
+
+  // And the road's own speed, so a clear day does not return a racing speed.
+  const limit = roadLimitKmh ?? CONFIG.defaultRoadLimitKmh;
+  return Math.max(0, Math.min(v, limit / 3.6));
+}
+
+/**
+ * How far ahead to warn, given what the driver can see.
+ * The warning has to arrive far enough out that the driver still has room once
+ * the hazard appears, so the radius grows as visibility falls.
+ */
+export function alertRadiusForVisibility(visibilityM, baseRadiusM) {
+  if (!Number.isFinite(visibilityM)) return baseRadiusM;
+  if (visibilityM >= 2000) return baseRadiusM;
+  // Below 2 km the deficit between what a driver can see and what they need to
+  // stop is what the warning has to cover.
+  const scale = Math.min(2.2, 1 + (2000 - visibilityM) / 1600);
+  return Math.round(baseRadiusM * scale);
 }

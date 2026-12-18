@@ -10,6 +10,7 @@ import * as hz from './hazard.mjs';
 import { send, sendMany, err } from './send.mjs';
 import { turnState } from './turn.mjs';
 import { resolveLang, SUPPORTED, LANGUAGES } from './i18n.mjs';
+import * as fog from './fog.mjs';
 
 // Fixed-window rate limit. Returns true when the message may proceed.
 async function allow(event, connId, bucket) {
@@ -27,9 +28,10 @@ async function allow(event, connId, bucket) {
 const ok = (statusCode = 200) => ({ statusCode });
 
 export async function handler(event) {
-  // Warming ping from EventBridge: keeps the container hot so a real alert
-  // never pays a cold start (worth far more than any network tuning).
-  if (event?.source === 'aws.events') {
+  // Scheduled work. The warming ping keeps the container hot so a real alert
+  // never pays a cold start, which is worth more than any network tuning.
+  if (event?.source === 'aws.events' || event?.job) {
+    if (event.job === 'fog') return runFogSweep(event);
     try { await store.redis().ping(); } catch {}
     return ok();
   }
@@ -160,15 +162,24 @@ async function onPing(event, connId, conn, m) {
 
   const cell = geo.cellOf(m.lat, m.lon);
   const heading = m.heading ?? null;
+  // Turn radius is computed once here, on the ping, and cached with the
+  // position. The alert path then gets it for free.
+  const radiusM = await store.estimateRadius(conn.sid, m.speed);
   await store.upsertPosition(connId, {
     sid: conn.sid, lat: m.lat, lon: m.lon, heading, speed: m.speed, cell,
-    vehicleClass: ['car','truck','bus','motorcycle'].includes(m.vehicleClass) ? m.vehicleClass : 'car'
+    vehicleClass: ['car','truck','bus','motorcycle'].includes(m.vehicleClass) ? m.vehicleClass : 'car',
+    radiusM
   });
 
   // Anything we already warned this vehicle about that is now behind it, or
   // whose traffic has resumed, gets cleared. A driver must stop being warned
   // about a hazard they have driven past.
   await emitClears(event, connId, m, heading);
+  await store.markCellActive(cell);
+
+  // Fog is a property of where the vehicle is, so the config it holds has to
+  // follow it from cell to cell.
+  if (cell !== conn.cell) await pushFogConfig(event, connId, cell);
 
   // Snapshot on entering a new cell, plus the cell ahead: at 80 km/h the
   // hazard that matters is already in the next cell.
@@ -455,4 +466,73 @@ async function fleetFrame(bbox, includeSim) {
       hazards: hazards.filter(h => inBox(h.lat, h.lon)).length
     }
   };
+}
+
+// --- weather ---------------------------------------------------------------
+
+async function pushFogConfig(event, connId, cell) {
+  const w = await store.getCellFog(cell);
+  if (!w) return;
+  await send(event, connId, {
+    type: 'config',
+    config: {
+      ...clientConfig(w.fog),
+      visibilityM: w.visibilityM,
+      fogCategory: w.category,
+      fogRisk: w.risk,
+      observedAt: w.observedAt
+    }
+  });
+}
+
+/**
+ * Scheduled sweep: read visibility for every cell carrying traffic, store it,
+ * and tell the vehicles in each cell whose conditions changed.
+ * One batched request covers all of them.
+ */
+async function runFogSweep(event) {
+  const cells = await store.activeCells(CONFIG.fogPollCells);
+  if (!cells.length) { console.log(JSON.stringify({ evt: 'fog_sweep', cells: 0 })); return ok(); }
+
+  const points = cells.map(cell => ({ cell, ...store.cellCentre(cell) }));
+  let rows;
+  try {
+    rows = await fog.fetchConditions(points);
+  } catch (e) {
+    // Weather being unavailable must never take the warning path down.
+    console.error('fog sweep failed', e.message);
+    return ok();
+  }
+
+  let foggy = 0, notified = 0;
+  for (const row of rows) {
+    const before = await store.getCellFog(row.cell);
+    await store.setCellFog(row.cell, row);
+    if (row.fog) foggy++;
+
+    const changed = !before || before.fog !== row.fog
+      || Math.abs((before.visibilityM ?? 1e6) - (row.visibilityM ?? 1e6)) > 200;
+    if (!changed) continue;
+
+    // Tell the vehicles actually in that cell.
+    const centre = store.cellCentre(row.cell);
+    const near = await store.vehiclesNear(centre.lat, centre.lon, 900);
+    const payload = {
+      type: 'config',
+      config: {
+        ...clientConfig(row.fog),
+        visibilityM: row.visibilityM,
+        fogCategory: row.category,
+        fogRisk: row.risk,
+        observedAt: row.observedAt
+      }
+    };
+    notified += await sendMany(event, near.map(v => ({ connId: v.connId, payload })));
+  }
+
+  console.log(JSON.stringify({
+    evt: 'fog_sweep', cells: cells.length, foggy, notified,
+    worst: rows.reduce((m, r) => Math.min(m, r.visibilityM ?? 1e6), 1e6)
+  }));
+  return ok();
 }

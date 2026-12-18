@@ -278,12 +278,23 @@ Resources:
           Type: Schedule
           Properties:
             Schedule: rate(2 minutes)
+        # Real visibility for every cell carrying traffic. Open-Meteo is free
+        # and needs no API key, so there is no secret to manage. Ten minutes
+        # matches how fast radiation fog actually moves.
+        FogSweep:
+          Type: Schedule
+          Properties:
+            Schedule: rate(10 minutes)
+            Input: '{"job":"fog"}'
         Health:
           Type: HttpApi
           Properties: { Path: /health, Method: GET }
         Config:
           Type: HttpApi
           Properties: { Path: /config, Method: GET }
+        Fog:
+          Type: HttpApi
+          Properties: { Path: /fog, Method: GET }
 
 Outputs:
   HttpUrl:

@@ -52,8 +52,11 @@ export const CONFIG = {
   targetMargin: 3.0,
   timeToHazardCriticalS: 10,
   timeToHazardWarningS: 20,
+  visibilityMargin: 1.6,      // stop within sight distance, with room to spare
+  defaultRoadLimitKmh: 100,   // IRC ruling design speed, plain-terrain NH/SH
 
   // Geometry
+  curveRadiusM: 600,          // below this the road counts as curved
   aheadToleranceDeg: 50,      // wider than headingTolerance: allows for curves
   headingHistory: 5,          // fixes averaged for a stable heading
   headingHistoryTtlSec: 300,
@@ -85,6 +88,12 @@ export const CONFIG = {
     any:    [100, 10000]
   },
 
+  // Weather
+  activeCellTtlSec: 1800,     // a cell counts as live for this long after traffic
+  fogTtlSec: 2700,            // a reading is usable for this long
+  fogPollCells: 60,           // most cells polled per run; Open-Meteo batches them
+  fogRiskWarnAt: 0.6,         // risk above this is worth telling drivers about
+
   // Control room
   controlIntervalMsMin: 1000,
   controlIntervalMsMax: 10000,
@@ -111,26 +120,51 @@ for (const k of Object.keys(CONFIG)) {
   else if (typeof CONFIG[k] === 'boolean') CONFIG[k] = v === 'true';
 }
 
+// Graduated response. IMD categories, from its definition of fog as visibility
+// under 1000 m. A binary switch would treat 900 m like 40 m, and they are
+// completely different drives.
+export const FOG_RESPONSE = [
+  { max: 50,       category: 'very_dense', brakeThresholdMs2: 3.4, alertRadiusM: 2200, pingIntervalMs: 1000 },
+  { max: 200,      category: 'dense',      brakeThresholdMs2: 3.8, alertRadiusM: 1900, pingIntervalMs: 1500 },
+  { max: 500,      category: 'moderate',   brakeThresholdMs2: 4.2, alertRadiusM: 1600, pingIntervalMs: 2000 },
+  { max: 1000,     category: 'shallow',    brakeThresholdMs2: 4.6, alertRadiusM: 1300, pingIntervalMs: 2500 },
+  { max: 2000,     category: 'mist',       brakeThresholdMs2: 5.0, alertRadiusM: 1100, pingIntervalMs: 3000 },
+  { max: Infinity, category: 'clear',      brakeThresholdMs2: 5.5, alertRadiusM: 1000, pingIntervalMs: 3000 }
+];
+
+export function fogResponseFor(visibilityM) {
+  if (!Number.isFinite(visibilityM)) return FOG_RESPONSE.at(-1);
+  return FOG_RESPONSE.find(r => visibilityM < r.max) ?? FOG_RESPONSE.at(-1);
+}
+
+// Kept for callers that only know fog on or off.
 export const FOG_OVERRIDES = {
   brakeThresholdMs2: 4.2,
   alertRadiusM: 1500,
   pingIntervalMs: 2000
 };
 
-export function clientConfig(fog) {
+export function clientConfig(fog, visibilityM = null) {
   const c = { ...CONFIG };
-  if (fog) Object.assign(c, FOG_OVERRIDES, { fogMode: true });
+  if (Number.isFinite(visibilityM)) {
+    const r = fogResponseFor(visibilityM);
+    const { max, category, ...vals } = r;
+    Object.assign(c, vals, { fogMode: r.category !== 'clear' && r.category !== 'mist', visibilityM });
+  } else if (fog) {
+    Object.assign(c, FOG_OVERRIDES, { fogMode: true });
+  }
   // Internal-only keys are not sent to clients.
   const { sameVehicleRadiusM, hazardMergeRadiusM, maxNewHazardsPerCell, cascadeWindowMs,
           maxJumpMs, reportMaxDistanceM, positionTtlSec, hazardTtlSec, connectionTtlSec,
           baselineWindowSec, baselineSlowKmh, baselineDifferentialKmh, distanceBuckets,
           assumedReactionS, marginCritical, marginWarning, targetMargin,
-          timeToHazardCriticalS, timeToHazardWarningS,
-          aheadToleranceDeg, headingHistory, headingHistoryTtlSec, baseConfidence,
+          timeToHazardCriticalS, timeToHazardWarningS, visibilityMargin, defaultRoadLimitKmh,
+          curveRadiusM, aheadToleranceDeg, headingHistory, headingHistoryTtlSec, baseConfidence,
           confidenceGpsBonus, confidenceOnMergeConfirmed, confidenceOnMergeUnconfirmed,
           confidenceOnReaction, confidenceAlertFloor, duplicatePhoneWindowMs,
           fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
           passSamples, passResumedKmh, uTurnDeltaDeg, turnVarianceDeg, rateLimits,
+          activeCellTtlSec, fogTtlSec, fogPollCells, fogRiskWarnAt,
           controlIntervalMsMin, controlIntervalMsMax, controlBboxMaxDeg,
           fleetPositionPrecision,
           redisConnectTimeoutMs, redisKeepAliveMs, redisMaxRetriesPerRequest, ...pub } = c;

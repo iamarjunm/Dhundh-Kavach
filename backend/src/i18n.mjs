@@ -14,6 +14,10 @@
 
 export const DISTANCE_BUCKETS = [1000, 700, 500, 300, 150];
 export const FAMILIES = ['brake', 'crash', 'stopped', 'manual'];
+// Distance-free clips, used when the family or the distance is not known.
+// GENERIC is the true last resort: it is always present in every language, so
+// the phone can never be left with nothing to play.
+export const GENERIC = ['generic', 'generic_close'];
 
 export const LANGUAGES = {
   hi: {
@@ -31,6 +35,8 @@ export const LANGUAGES = {
       stopped: d => `${d} खड़ा वाहन, धीरे करें`,
       manual:  d => `${d} खतरे की सूचना, सावधान रहें`
     },
+    generic: 'आगे खतरा, सावधान रहें',
+    genericClose: 'खतरा बहुत पास, सावधान',
     urgent: {
       brake:   'खतरा बहुत पास, अभी धीमी करें',
       crash:   'दुर्घटना बहुत पास, अभी धीमी करें',
@@ -54,6 +60,8 @@ export const LANGUAGES = {
       stopped: d => `Stopped vehicle ${d}, slow down`,
       manual:  d => `Hazard reported ${d}, stay alert`
     },
+    generic: 'Hazard ahead, stay alert',
+    genericClose: 'Hazard very close, stay alert',
     urgent: {
       brake:   'Hazard very close, slow down now',
       crash:   'Accident very close, slow down now',
@@ -82,6 +90,16 @@ export function phraseFor(lang, family, bucket) {
 export function clipKey(family, bucket) {
   return `hz_${family}_${bucket}`;
 }
+
+/** Every clip key that exists for a language. The runtime checks against this. */
+export function allKeys() {
+  const keys = [];
+  for (const f of FAMILIES) for (const b of DISTANCE_BUCKETS) keys.push(clipKey(f, b));
+  for (const g of GENERIC) keys.push(`hz_${g}`);
+  return keys;
+}
+
+export const KEY_SET = new Set(allKeys());
 
 /** Where the frontend will find the audio for a given language. */
 export function clipPath(lang, key) {

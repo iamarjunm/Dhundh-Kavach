@@ -1,6 +1,7 @@
 // Small REST surface. Nothing here is on the warning path.
 import { CONFIG, clientConfig } from './config.mjs';
 import * as store from './store.mjs';
+import * as fog from './fog.mjs';
 
 const json = (statusCode, body) => ({
   statusCode,
@@ -25,6 +26,23 @@ export async function httpHandler(event) {
     return json(ok ? 200 : 503, {
       ok, ts: Date.now(), version: process.env.VERSION || 'dev',
       region: process.env.AWS_REGION, redis, redisMs: Date.now() - t0
+    });
+  }
+
+  if (path.endsWith('/fog')) {
+    // Current visibility per active cell, for the control room's fog layer.
+    const cells = await store.activeCells(CONFIG.fogPollCells);
+    const rows = [];
+    for (const cell of cells) {
+      const w = await store.getCellFog(cell);
+      if (w) rows.push({ cell, ...store.cellCentre(cell), ...w });
+    }
+    return json(200, {
+      ts: Date.now(),
+      cells: rows.length,
+      foggy: rows.filter(r => r.fog).length,
+      source: 'open-meteo',
+      items: rows
     });
   }
 

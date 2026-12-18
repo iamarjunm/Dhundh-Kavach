@@ -4,8 +4,10 @@ import { CONFIG } from './config.mjs';
 import * as geo from './geo.mjs';
 import * as store from './store.mjs';
 import * as ddb from './ddb.mjs';
-import { resolveLang, clipPath } from './i18n.mjs';
+import { resolveLang, clipPath, KEY_SET } from './i18n.mjs';
 import * as stop from './stopping.mjs';
+import * as veh from './vehicle.mjs';
+import * as road from './road.mjs';
 
 const id = p => p + randomBytes(8).toString('hex');
 
@@ -34,8 +36,14 @@ export async function intake(report, reporter) {
       if (baseline < CONFIG.baselineSlowKmh) {
         return { suppressed: true, reason: 'cell_baseline_slow' };
       }
+      // The differential test applies to a vehicle that has STOPPED, where
+      // standing still in moving traffic is the anomaly. It must not be applied
+      // to a brake: a car reports at the START of braking, when its speed has
+      // barely dropped, so testing the differential there would suppress
+      // exactly the fast reporting this system depends on. For a brake, the
+      // sustained deceleration IS the anomaly.
       const reporterKmh = (report.speed ?? 0) * 3.6;
-      if (baseline - reporterKmh < CONFIG.baselineDifferentialKmh && kind !== 'manual') {
+      if (kind === 'stopped' && baseline - reporterKmh < CONFIG.baselineDifferentialKmh) {
         return { suppressed: true, reason: 'no_speed_differential' };
       }
     }
@@ -108,8 +116,10 @@ export async function intake(report, reporter) {
  * Who is behind this hazard, travelling toward it, and should be told?
  * Pure: takes a vehicle list, so the live path and the simulator share it.
  */
-export function recipientsFrom(vehicles, hazard, reporter) {
-  const radius = CONFIG.alertRadiusM;
+export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
+  // In fog the warning has to reach further: the driver cannot see what they
+  // are about to need to stop for.
+  const radius = stop.alertRadiusForVisibility(visibilityM, CONFIG.alertRadiusM);
   const out = [];
 
   for (const v of vehicles) {
@@ -120,19 +130,28 @@ export function recipientsFrom(vehicles, hazard, reporter) {
     if (reporter && geo.distanceM(v.lat, v.lon, reporter.lat, reporter.lon) <= CONFIG.sameVehicleRadiusM) continue;
     if (geo.distanceM(v.lat, v.lon, hazard.lat, hazard.lon) <= CONFIG.sameVehicleRadiusM) continue;
 
-    // Must be travelling the same way as the hazard...
-    if (!geo.sameDirection(v.heading, hazard.heading, CONFIG.headingToleranceDeg)) continue;
-    // ...and the hazard must be in front of them. This also drops anyone who
-    // has already driven past it.
-    if (!geo.isAhead(v.lat, v.lon, v.heading, hazard.lat, hazard.lon, CONFIG.aheadToleranceDeg)) continue;
+    const chordM = geo.distanceM(v.lat, v.lon, hazard.lat, hazard.lon);
+    const R = v.radiusM ?? Infinity;
 
-    const distanceM = Math.round(geo.distanceM(v.lat, v.lon, hazard.lat, hazard.lon));
+    // Must be travelling the same way as the hazard. On a bend the two
+    // headings legitimately differ, so the tolerance follows the curve.
+    const dirTol = veh.aheadToleranceDeg(chordM, R, CONFIG.headingToleranceDeg, 90);
+    if (!geo.sameDirection(v.heading, hazard.heading, dirTol)) continue;
+
+    // ...and the hazard must be in front of them. A fixed cone loses hazards
+    // round a bend, which is exactly where sight distance is worst.
+    const aheadTol = veh.aheadToleranceDeg(chordM, R, CONFIG.aheadToleranceDeg);
+    if (!geo.isAhead(v.lat, v.lon, v.heading, hazard.lat, hazard.lon, aheadTol)) continue;
+
+    // Distance along the road, not across the bend: a chord understates how
+    // far the vehicle actually has to travel.
+    const distanceM = Math.round(veh.arcDistanceM(chordM, R));
     if (distanceM > radius) continue;
 
     // Urgency comes from whether this vehicle can actually stop in the room it
     // has, not from raw metres: a loaded truck at 90 needs three times the
     // distance of a car at 50.
-    const cls = v.vehicleClass || 'car';
+    const cls = veh.classOf(v.vehicleClass);
     out.push({
       connId: v.connId,
       vid: v.vid,
@@ -140,10 +159,17 @@ export function recipientsFrom(vehicles, hazard, reporter) {
       distanceM,
       bearingDeg: Number(geo.bearingDeg(v.lat, v.lon, hazard.lat, hazard.lon).toFixed(1)),
       bucket: geo.bucketFor(distanceM, CONFIG.distanceBuckets),
-      urgency: stop.urgencyFor(distanceM, v.speed, cls, hazard.kind, hazard.confidence ?? 0.5),
-      marginRatio: Number(stop.stoppingMargin(distanceM, v.speed, cls).toFixed(2)),
+      urgency: stop.urgencyFor(distanceM, v.speed, cls, hazard.kind, hazard.confidence ?? 0.5, R),
+      marginRatio: Number(stop.stoppingMargin(distanceM, v.speed, cls, R).toFixed(2)),
       timeToHazardS: Number(stop.timeToHazardS(distanceM, v.speed).toFixed(1)),
-      advisedSpeedKmh: Math.round(stop.advisedSpeedMs(distanceM, v.speed, cls) * 3.6)
+      advisedSpeedKmh: Math.round(stop.advisedSpeedMs(distanceM, v.speed, cls, R) * 3.6),
+      onCurve: Number.isFinite(R) && R < CONFIG.curveRadiusM,
+      roadClass: road.classify(R),
+      cornerLimited: veh.cornerLimited(v.speed, R, cls, null),
+      // The speed at which this vehicle could stop inside what its driver can
+      // actually see, on this bend. Null when visibility is unknown.
+      safeSpeedKmh: visibilityM == null ? null
+        : Math.round(stop.safeSpeedForVisibilityMs(visibilityM, cls, 'fog', R) * 3.6)
     });
   }
   return out;
@@ -151,18 +177,36 @@ export function recipientsFrom(vehicles, hazard, reporter) {
 
 // Live path: pull the nearby vehicles out of Redis, then apply the same rules.
 export async function findRecipients(hazard, reporter) {
-  const near = await store.vehiclesNear(hazard.lat, hazard.lon, CONFIG.alertRadiusM);
-  return recipientsFrom(near, hazard, reporter);
+  const weather = await store.getCellFog(hazard.cell);
+  const visibilityM = weather?.visibilityM ?? null;
+  const radius = stop.alertRadiusForVisibility(visibilityM, CONFIG.alertRadiusM);
+  const near = await store.vehiclesNear(hazard.lat, hazard.lon, radius);
+  return recipientsFrom(near, hazard, reporter, visibilityM);
 }
 
+const FAMILY_OF = {
+  crash: 'crash', stopped: 'stopped', brake: 'brake', manual: 'manual'
+};
+const MANUAL_FAMILY = {
+  accident: 'crash', stopped: 'stopped', object: 'manual', fog: 'manual'
+};
+
+/**
+ * Which clip to play. Every path ends at a key that exists, so the phone can
+ * never be handed a filename with no file behind it. A hazard kind we have no
+ * audio for falls back to the distance-free generic clip rather than silence.
+ */
 export function clipKeyFor(kind, manualKind, bucket) {
-  const family =
-    kind === 'crash' ? 'crash' :
-    kind === 'stopped' ? 'stopped' :
-    kind === 'brake' ? 'brake' :
-    manualKind === 'accident' ? 'crash' :
-    manualKind === 'stopped' ? 'stopped' : 'manual';
-  return `hz_${family}_${bucket}`;
+  const family = kind === 'manual'
+    ? (MANUAL_FAMILY[manualKind] ?? 'manual')
+    : FAMILY_OF[kind];
+
+  if (!family) {
+    // Unknown hazard kind: say something true and non-specific.
+    return bucket != null && bucket <= 150 ? 'hz_generic_close' : 'hz_generic';
+  }
+  const key = `hz_${family}_${bucket}`;
+  return KEY_SET.has(key) ? key : (bucket <= 150 ? 'hz_generic_close' : 'hz_generic');
 }
 
 export function alertFrame(hazard, r, lang) {
@@ -187,6 +231,12 @@ export function alertFrame(hazard, r, lang) {
     marginRatio: r.marginRatio,
     timeToHazardS: r.timeToHazardS,
     advisedSpeedKmh: r.advisedSpeedKmh,
+    // True when the bend alone is using all the grip this vehicle has: there
+    // is no braking in reserve, whatever the distance says.
+    onCurve: r.onCurve,
+    roadClass: r.roadClass,
+    cornerLimited: r.cornerLimited,
+    safeSpeedKmh: r.safeSpeedKmh,
     confidence: Number((hazard.confidence ?? CONFIG.confidenceAlertFloor).toFixed(2)),
     reports: hazard.reports ?? 1,
     lat: hazard.lat, lon: hazard.lon,

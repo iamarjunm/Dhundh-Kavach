@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T10:56:51.496Z",
+  "generatedAt": "2026-12-18T11:29:56.715Z",
   "region": "ap-southeast-2",
   "languages": {
     "hi": {
@@ -14,6 +14,22 @@
     }
   },
   "clips": [
+    {
+      "key": "hz_generic",
+      "lang": "hi",
+      "text": "आगे खतरा, सावधान रहें",
+      "path": "/voice/hi/hz_generic.mp3",
+      "bytes": 13004,
+      "sha256": "747b186ce0f735d5c209e2fc0350e7415827673b500c2449dba2b861e797016b"
+    },
+    {
+      "key": "hz_generic_close",
+      "lang": "hi",
+      "text": "खतरा बहुत पास, सावधान",
+      "path": "/voice/hi/hz_generic_close.mp3",
+      "bytes": 13724,
+      "sha256": "9688a68634fb7d3b30d828ffe41e47a388ca84da8e45682cb613b656e65d7de0"
+    },
     {
       "key": "hz_brake_1000",
       "lang": "hi",
@@ -173,6 +189,22 @@
       "path": "/voice/hi/hz_manual_150.mp3",
       "bytes": 13724,
       "sha256": "9688a68634fb7d3b30d828ffe41e47a388ca84da8e45682cb613b656e65d7de0"
+    },
+    {
+      "key": "hz_generic",
+      "lang": "en",
+      "text": "Hazard ahead, stay alert",
+      "path": "/voice/en/hz_generic.mp3",
+      "bytes": 12716,
+      "sha256": "4398b86a257c7803e0ba73c1bdea9d2ea73cd2aec36b8f92d6ab938d42256840"
+    },
+    {
+      "key": "hz_generic_close",
+      "lang": "en",
+      "text": "Hazard very close, stay alert",
+      "path": "/voice/en/hz_generic_close.mp3",
+      "bytes": 14444,
+      "sha256": "2899b87b18737cd53264d5a5be9dbfa878174b5fb48d2b10e0081e605931b0ba"
     },
     {
       "key": "hz_brake_1000",

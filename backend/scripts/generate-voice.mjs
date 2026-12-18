@@ -11,7 +11,7 @@ import { PollyClient, SynthesizeSpeechCommand } from '@aws-sdk/client-polly';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { LANGUAGES, DISTANCE_BUCKETS, FAMILIES, phraseFor, clipKey, clipPath }
+import { LANGUAGES, DISTANCE_BUCKETS, FAMILIES, GENERIC, phraseFor, clipKey, clipPath }
   from '../src/i18n.mjs';
 
 const arg = (flag, fallback) => {
@@ -51,10 +51,20 @@ const main = async () => {
     manifest.languages[lang] = { name: L.name, nameEn: L.nameEn, voice: L.voice.VoiceId };
     console.log(`\n${lang}  (${L.nameEn}, voice ${L.voice.VoiceId}, ${L.voice.Engine})`);
 
-    for (const family of FAMILIES) {
-      for (const bucket of DISTANCE_BUCKETS) {
-        const key  = clipKey(family, bucket);
-        const text = phraseFor(lang, family, bucket);
+    // Distance-free fallbacks first: these must always exist.
+    const jobs = [
+      ...GENERIC.map(g => ({
+        key: `hz_${g}`,
+        text: g === 'generic' ? L.generic : L.genericClose
+      })),
+      ...FAMILIES.flatMap(family => DISTANCE_BUCKETS.map(bucket => ({
+        key: clipKey(family, bucket),
+        text: phraseFor(lang, family, bucket)
+      })))
+    ];
+
+    {
+      for (const { key, text } of jobs) {
         const path = join(OUT, lang, `${key}.mp3`);
 
         // Regenerating identical audio costs Polly characters for nothing.
@@ -68,7 +78,7 @@ const main = async () => {
           bytes: audio.length, sha256: createHash('sha256').update(audio).digest('hex')
         });
         bytes += audio.length;
-        console.log(`  ${audio === null ? '?' : ' '}${key.padEnd(18)} ${String(audio.length).padStart(6)} B  "${text}"`);
+        console.log(`   ${key.padEnd(18)} ${String(audio.length).padStart(6)} B  "${text}"`);
       }
     }
   }
