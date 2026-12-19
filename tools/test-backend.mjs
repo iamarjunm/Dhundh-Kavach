@@ -335,13 +335,55 @@ async function tReconnectSameSid() {
   [first, second, third].forEach(w => { try { w.close(); } catch {} });
 }
 
+async function tSimOnControlMap() {
+  console.log('\n[15] simulated fleet on the control map');
+  const lat = nextBand(), lon = 77.5;
+  const sim = await connect('sim'), ctl = await connect('control');
+  await sleep(2000);
+  const bbox = [lat - 0.1, lon - 0.1, lat + 0.1, lon + 0.1];
+  const fleet = Array.from({ length: 6 }, (_, i) => ({
+    vid: `s${i}`, lat: lat - i * 60 * M, lon, heading: 0, speed: 22.2, hasApp: true
+  }));
+  tx(sim, { type: 'simTick', runId: 'onmap', t: 0, vehicles: fleet, hazards: [] });
+  await sleep(2500);
+
+  ctl.frames.length = 0;
+  tx(ctl, { type: 'subscribe', bbox, includeSim: true });
+  await sleep(3000);
+  const withSim = last(ctl, 'fleet');
+  check('sim fleet visible when includeSim', withSim && withSim.counts.simulated >= 5,
+        JSON.stringify(withSim?.counts));
+  check('sim vehicles tagged', withSim && withSim.vehicles.some(v => v.sim === true));
+
+  ctl.frames.length = 0;
+  tx(ctl, { type: 'subscribe', bbox, includeSim: false });
+  await sleep(3000);
+  const without = last(ctl, 'fleet');
+  check('sim fleet hidden by default', without && !without.vehicles.some(v => v.sim === true),
+        JSON.stringify(without?.counts));
+
+  // A map re-subscribes on every pan and zoom. Several a second must survive.
+  ctl.frames.length = 0;
+  for (let i = 0; i < 5; i++) {
+    tx(ctl, { type: 'subscribe', bbox: [bbox[0] - i * 0.001, bbox[1], bbox[2], bbox[3]],
+              includeSim: true });
+    await sleep(120);
+  }
+  await sleep(3000);
+  check('panning the map is not rate limited',
+        got(ctl, 'fleet').length >= 5 && !got(ctl, 'error').some(e => e.code === 'RATE_LIMITED'),
+        `fleet=${got(ctl, 'fleet').length} errors=${got(ctl, 'error').map(e => e.code).join(',')}`);
+  sim.close(); ctl.close();
+}
+
 // --------------------------------------------------------------------------
 const main = async () => {
   console.log(`Dhundh Kavach backend tests\n${WS}`);
   for (const t of [tAlertAndNoSelfAlert, tOppositeCarriageway, tAlertDedup,
                    tReporterTooFar, tNoPosition, tManualNeedsConfirmation,
                    tRateLimit, tBadPayloads, tProtocolVersion, tControlFeed,
-                   tSimulator, tLatency, tLanguage, tReconnectSameSid]) {
+                   tSimulator, tLatency, tLanguage, tReconnectSameSid,
+                   tSimOnControlMap]) {
     try { await t(); } catch (e) { fail++; console.log(`  ERROR ${t.name}: ${e.message}`); }
   }
   console.log(`\n${pass} passed, ${fail} failed`);

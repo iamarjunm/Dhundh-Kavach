@@ -465,6 +465,13 @@ async function onSimTick(event, connId, conn, m) {
       vehicleClass: v.vehicleClass || 'car'
     }));
 
+  // Mirror the fleet so the control room can see it. Separate store, so it
+  // can never reach a real driver's alerts.
+  if (vehicles.length) {
+    await store.mirrorSimFleet(m.runId || 'sim', vehicles).catch(e =>
+      console.error('mirrorSimFleet', e.message));
+  }
+
   const byVid = new Map(vehicles.map(v => [v.vid, v]));
   const alerts = [];
 
@@ -590,10 +597,12 @@ async function fleetFrame(bbox, includeSim) {
   // Radius that covers the whole bbox from its centre.
   const radius = geo.distanceM(midLat, midLon, n, e);
 
-  const [vehicles, hazards] = await Promise.all([
+  const [live, hazards, simulated] = await Promise.all([
     store.vehiclesNear(midLat, midLon, radius),
-    ddb.allActiveHazards(includeSim)
+    ddb.allActiveHazards(includeSim),
+    includeSim ? store.simVehiclesNear(midLat, midLon, radius) : Promise.resolve([])
   ]);
+  const vehicles = [...live, ...simulated];
 
   const inBox = (lat, lon) => lat >= s && lat <= n && lon >= w && lon <= e;
   const p = CONFIG.fleetPositionPrecision;
@@ -607,7 +616,8 @@ async function fleetFrame(bbox, includeSim) {
       lat: Number(v.lat.toFixed(p)),
       lon: Number(v.lon.toFixed(p)),
       heading: v.heading == null ? null : Math.round(v.heading),
-      speed: Number(v.speed.toFixed(1))
+      speed: Number(v.speed.toFixed(1)),
+      sim: v.sim === true
     })),
     hazards: hazards.filter(h => inBox(h.lat, h.lon)).map(h => ({
       hazardId: h.hazardId, kind: h.kind, lat: h.lat, lon: h.lon,
@@ -616,6 +626,7 @@ async function fleetFrame(bbox, includeSim) {
     })),
     counts: {
       vehicles: vehicles.filter(v => inBox(v.lat, v.lon)).length,
+      simulated: simulated.filter(v => inBox(v.lat, v.lon)).length,
       hazards: hazards.filter(h => inBox(h.lat, h.lon)).length
     }
   };

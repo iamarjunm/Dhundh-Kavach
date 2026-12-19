@@ -495,3 +495,63 @@ export async function seenEvent(clientEventId) {
   const ok = await redis().set(`evt:${clientEventId}`, '1', 'EX', CONFIG.eventDedupTtlSec, 'NX');
   return ok === null;   // null means the key already existed
 }
+
+// --- simulated vehicles, for the control room -------------------------------
+// The simulator is stateless by design: each tick carries the whole fleet, so
+// nothing needs storing and a virtual car costs no writes. But the control
+// room cannot show what is not stored anywhere, so when a sim client is
+// running its fleet is mirrored into a separate geo set with a short TTL.
+// Separate, so simulated traffic can never leak into a real driver's alerts.
+
+const SIM_GEO = 'sim:geo';
+const SIM_META = vid => `sim:meta:${vid}`;
+
+export async function mirrorSimFleet(runId, vehicles) {
+  if (!vehicles.length) return;
+  const r = redis();
+  const now = Date.now();
+  const p = r.pipeline();
+  for (const v of vehicles) {
+    const id = `${runId}:${v.vid}`;
+    p.geoadd(SIM_GEO, v.lon, v.lat, id);
+    p.hset(SIM_META(id), {
+      vid: v.vid, runId, lat: v.lat, lon: v.lon,
+      heading: v.heading == null ? '' : v.heading,
+      speed: v.speed, cls: v.vehicleClass || 'car',
+      hasApp: v.hasApp ? '1' : '0', updatedAt: now
+    });
+    p.expire(SIM_META(id), CONFIG.simMirrorTtlSec);
+  }
+  // The geo set itself expires too. Members outside every queried radius are
+  // never looked at again, so without this a long demo would leave them behind
+  // for good; a sim run is transient, and the whole set can go with it.
+  p.expire(SIM_GEO, CONFIG.simMirrorTtlSec);
+  await p.exec();
+}
+
+export async function simVehiclesNear(lat, lon, radiusM) {
+  const r = redis();
+  let ids = [];
+  try {
+    ids = await r.geosearch(SIM_GEO, 'FROMLONLAT', lon, lat, 'BYRADIUS', radiusM, 'm', 'ASC');
+  } catch { return []; }
+  if (!ids.length) return [];
+  const p = r.pipeline();
+  for (const id of ids) p.hgetall(SIM_META(id));
+  const res = await p.exec();
+  const cutoff = Date.now() - CONFIG.simMirrorTtlSec * 1000;
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const [err, m] = res[i];
+    if (err || !m || !m.updatedAt) { await r.zrem(SIM_GEO, ids[i]).catch(() => {}); continue; }
+    if (Number(m.updatedAt) < cutoff) continue;
+    out.push({
+      vid: m.vid, runId: m.runId,
+      lat: Number(m.lat), lon: Number(m.lon),
+      heading: m.heading === '' ? null : Number(m.heading),
+      speed: Number(m.speed), vehicleClass: m.cls,
+      hasApp: m.hasApp === '1', sim: true
+    });
+  }
+  return out;
+}

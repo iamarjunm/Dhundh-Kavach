@@ -90,7 +90,7 @@ export const CONFIG = {
     crash:  [20, 60000],
     manual: [1,  30000],
     ack:    [10, 60000],
-    subscribe: [1, 1000],
+    subscribe: [8, 1000],
     any:    [100, 10000]
   },
 
@@ -108,6 +108,7 @@ export const CONFIG = {
   trafficPrecision: 4,        // about 11 m
   trafficMaxVehicles: 40,
   trafficEveryPings: 2,
+  simMirrorTtlSec: 20,        // simulated fleet is visible to the control room this long
 
   // Control room
   controlIntervalMsMin: 1000,
@@ -184,7 +185,7 @@ export function clientConfig(fog, visibilityM = null) {
           warmHoldMs, connCacheMs, fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
           passSamples, passResumedKmh, uTurnDeltaDeg, turnVarianceDeg, rateLimits,
           trafficEnabled, trafficRadiusM, trafficMinSpeedMs, trafficPrecision,
-          trafficMaxVehicles, trafficEveryPings,
+          trafficMaxVehicles, trafficEveryPings, simMirrorTtlSec,
           activeCellTtlSec, fogTtlSec, fogPollCells, fogRiskWarnAt,
           controlIntervalMsMin, controlIntervalMsMax, controlBboxMaxDeg,
           fleetPositionPrecision,
