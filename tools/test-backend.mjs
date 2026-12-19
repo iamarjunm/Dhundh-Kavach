@@ -12,7 +12,10 @@ const M = 1 / 111320;                       // metres -> degrees latitude
 // A fresh latitude band per run as well as per test: hazards live for 10
 // minutes, so re-using a band would let the previous run's hazards leak in.
 let band = 0;
-const RUN_OFFSET = Math.floor(Math.random() * 400) * 0.05;
+// Continuous, not stepped: a stepped offset lands on the same latitude grid as
+// an earlier run whenever the step divides the band spacing, and a hazard from
+// that run is still alive for its full TTL. That made [6] fail at random.
+const RUN_OFFSET = Math.random() * 20;
 const nextBand = () => 10.0 + RUN_OFFSET + (band++) * 0.5;
 
 function connect(role = 'driver', sid = uuid(), lang = 'hi', pv = '1') {

@@ -4,7 +4,7 @@ import { CONFIG } from './config.mjs';
 import * as geo from './geo.mjs';
 import * as store from './store.mjs';
 import * as ddb from './ddb.mjs';
-import { resolveLang, clipPath, KEY_SET } from './i18n.mjs';
+import { resolveLang, clipPath, textForKey, KEY_SET } from './i18n.mjs';
 import * as stop from './stopping.mjs';
 import * as veh from './vehicle.mjs';
 import * as road from './road.mjs';
@@ -256,6 +256,9 @@ export function clipKeyFor(kind, manualKind, bucket) {
 
 export function alertFrame(hazard, r, lang) {
   const L = resolveLang(lang);
+  // Resolved once: the clip, its url and the caption all key off this, so the
+  // three cannot drift apart.
+  const key = clipKeyFor(hazard.kind, hazard.manualKind, r.bucket);
   return {
     type: 'alert',
     alertId: id('al_'),
@@ -265,11 +268,14 @@ export function alertFrame(hazard, r, lang) {
     urgency: r.urgency,
     distanceM: r.distanceM,
     distanceBucket: r.bucket,
-    clipKey: clipKeyFor(hazard.kind, hazard.manualKind, r.bucket),
+    clipKey: key,
     // Resolved for this listener's language: the frontend plays clipUrl and
     // never has to work out which file to fetch.
     lang: L,
-    clipUrl: clipPath(L, clipKeyFor(hazard.kind, hazard.manualKind, r.bucket)),
+    clipUrl: clipPath(L, key),
+    // The words the clip was built from. A client that renders its own caption
+    // from a distance table drifts the moment the buckets change; this cannot.
+    text: textForKey(L, key),
     bearingDeg: r.bearingDeg,
     // Per-vehicle physics, so the phone can say "ease to 60" rather than
     // telling every vehicle to slow by the same amount.

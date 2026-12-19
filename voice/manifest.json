@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T13:04:29.915Z",
+  "generatedAt": "2026-12-19T16:02:33.540Z",
   "region": "ap-southeast-2",
   "languages": {
     "hi": {
@@ -25,426 +25,426 @@
     {
       "key": "hz_generic_close",
       "lang": "hi",
-      "text": "खतरा बहुत पास, सावधान",
+      "text": "ज़ोर से ब्रेक, खतरा बहुत पास",
       "path": "/voice/hi/hz_generic_close.mp3",
-      "bytes": 13724,
-      "sha256": "9688a68634fb7d3b30d828ffe41e47a388ca84da8e45682cb613b656e65d7de0"
+      "bytes": 14156,
+      "sha256": "af0918fa628cd690d18bcf3e55c2e24bc89953a3ca5afe8e679979de9fc2a280"
     },
     {
       "key": "hz_brake_50",
       "lang": "hi",
-      "text": "पचास मीटर, धीमी करें",
+      "text": "पचास मीटर, ब्रेक",
       "path": "/voice/hi/hz_brake_50.mp3",
-      "bytes": 12428,
-      "sha256": "cc02e3009fcf3692490771d8548ff30e728adb26c0952818a5c024cf2434c46d"
+      "bytes": 10844,
+      "sha256": "b581daaaee8187fe13a088c26c400ef9d65e1ba61d8ec9983912a2f7c2d983fa"
     },
     {
       "key": "hz_brake_100",
       "lang": "hi",
-      "text": "सौ मीटर, धीमी करें",
+      "text": "सौ मीटर, ज़ोर से ब्रेक, लेन में रहें",
       "path": "/voice/hi/hz_brake_100.mp3",
-      "bytes": 11132,
-      "sha256": "b62256a1b0772291002d1719aeca0931ea2e77fab977f33be1783c01df8709e5"
+      "bytes": 17180,
+      "sha256": "1572cf7132845df539ebcb703b111e231f125a1a4829db35430b25a5daf6dec8"
     },
     {
       "key": "hz_brake_150",
       "lang": "hi",
-      "text": "डेढ़ सौ मीटर, धीमी करें",
+      "text": "डेढ़ सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_150.mp3",
-      "bytes": 12284,
-      "sha256": "a3221d883c6a84647fd265bcc8d99895e6411b411746b523052ca9de8ee19f3e"
+      "bytes": 29564,
+      "sha256": "31d8ddf4e38827e9274342e01f88c174a0b834fc0059882959204547daac0258"
     },
     {
       "key": "hz_brake_200",
       "lang": "hi",
-      "text": "दो सौ मीटर आगे खतरा, धीरे करें",
+      "text": "दो सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_200.mp3",
-      "bytes": 16460,
-      "sha256": "1b296eaa8561e06df58468a3c5662e0628319077abd2f9f4a240f80673e90ba4"
+      "bytes": 29132,
+      "sha256": "d83604a08a9185ca33604049dc60bbd88e71a8f67d425a9b776686072fa0a148"
     },
     {
       "key": "hz_brake_250",
       "lang": "hi",
-      "text": "ढाई सौ मीटर आगे खतरा, धीरे करें",
+      "text": "ढाई सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_250.mp3",
-      "bytes": 16892,
-      "sha256": "1c6242857d76c616e0672e5a1489fc32d5e69ec8492722680d6d1bc02893f0a3"
+      "bytes": 29708,
+      "sha256": "1c8f0aa80701317f6649adbecda83bba808730e765df77f6cf71f9ebc364bb63"
     },
     {
       "key": "hz_brake_300",
       "lang": "hi",
-      "text": "तीन सौ मीटर आगे खतरा, धीरे करें",
+      "text": "तीन सौ मीटर, अभी गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_300.mp3",
-      "bytes": 16748,
-      "sha256": "4a4182a170015c4f785f7362309e3d35f87d122ec3be3a7a330ca83b351a6b40"
+      "bytes": 23084,
+      "sha256": "c48020d9c34bd920305d72eeac4b9f1c2bad5265e6e4562108df2a93e229d7b9"
     },
     {
       "key": "hz_brake_400",
       "lang": "hi",
-      "text": "चार सौ मीटर आगे खतरा, धीरे करें",
+      "text": "चार सौ मीटर, अभी गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_400.mp3",
-      "bytes": 16748,
-      "sha256": "17f2a00f0a82c0c249b0290ca62e3dd3c9cec3568980e6c014a122f23ca18027"
+      "bytes": 23516,
+      "sha256": "29b94f7e57d8b2c9e16f729289045f8aa222d528c3f6c3960467e2dfc2622203"
     },
     {
       "key": "hz_brake_500",
       "lang": "hi",
-      "text": "पाँच सौ मीटर आगे खतरा, धीरे करें",
+      "text": "पाँच सौ मीटर, अभी गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_500.mp3",
-      "bytes": 16748,
-      "sha256": "d05164165479851cbfdd09a3b2ebfd45aeb841bfc45a8c6baec91cbd63ea719d"
+      "bytes": 23516,
+      "sha256": "8d3680f4697baf09bc50f1b46aa29af339d9ce4adc5318a27968fec6600f1d3d"
     },
     {
       "key": "hz_brake_600",
       "lang": "hi",
-      "text": "छह सौ मीटर आगे खतरा, धीरे करें",
+      "text": "छह सौ मीटर, गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_600.mp3",
-      "bytes": 17036,
-      "sha256": "0543f260cd9e9425727de8ff7317e06984221e451f1fb5d9713a443a02093cdf"
+      "bytes": 21932,
+      "sha256": "a946e9b12191e99dc6d78e458ce622ad9fc57758fdecdfc56a0b01e4cab3e7f0"
     },
     {
       "key": "hz_brake_700",
       "lang": "hi",
-      "text": "सात सौ मीटर आगे खतरा, धीरे करें",
+      "text": "सात सौ मीटर, गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_700.mp3",
-      "bytes": 17324,
-      "sha256": "bfee1c84248cebf1a2ec44376763e7358d190c17fc59fea1d4e2908bffb6ff64"
+      "bytes": 22220,
+      "sha256": "09c9202a07aef91fbcf7ce1de1fd1551277461826171072570575a9421d4285a"
     },
     {
       "key": "hz_brake_800",
       "lang": "hi",
-      "text": "आठ सौ मीटर आगे खतरा, धीरे करें",
+      "text": "आठ सौ मीटर, गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_800.mp3",
-      "bytes": 16316,
-      "sha256": "595ebe8dd003c0f92d3410736ffd0df425e5ea228832700d9a2bdb446514a40c"
+      "bytes": 21644,
+      "sha256": "73d1e2320567b4d747273438b38d6b10d4fed90f2e57e03a969e3ac9802e91c1"
     },
     {
       "key": "hz_brake_900",
       "lang": "hi",
-      "text": "नौ सौ मीटर आगे खतरा, धीरे करें",
+      "text": "नौ सौ मीटर, गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_900.mp3",
-      "bytes": 16460,
-      "sha256": "0d03d3758169f542d019ae5c09952b1bfb48ae2125db85a2183919bcd7693b73"
+      "bytes": 21644,
+      "sha256": "fffb742a305aeac15523d5c9082eaac40c7e419c337258cfe006d16e93675f2e"
     },
     {
       "key": "hz_brake_1000",
       "lang": "hi",
-      "text": "एक किलोमीटर आगे खतरा, धीरे करें",
+      "text": "एक किलोमीटर, गति कम करें, आगे गाड़ियाँ धीमी हैं",
       "path": "/voice/hi/hz_brake_1000.mp3",
-      "bytes": 16460,
-      "sha256": "0ebd32e5edcf44f44a7caec096ab1fc197ca2d0d3338251ce5f84b9cab5cffb5"
+      "bytes": 21932,
+      "sha256": "1e0252f94131047b834a098bb73578033c9eb4db258566dc261ad6b6a15d9fd2"
     },
     {
       "key": "hz_crash_50",
       "lang": "hi",
-      "text": "पचास मीटर, दुर्घटना, धीमी करें",
+      "text": "पचास मीटर, ब्रेक",
       "path": "/voice/hi/hz_crash_50.mp3",
-      "bytes": 17036,
-      "sha256": "06bf2bad6c31e3f9cbec34dde42ea6384edd1484c55b86d180ddaf2d9ee9f32a"
+      "bytes": 10844,
+      "sha256": "dd39f50e9901cdfe4019e34a7607addf9bfa0a6339450ba3dffc99ec5b922b4c"
     },
     {
       "key": "hz_crash_100",
       "lang": "hi",
-      "text": "सौ मीटर, दुर्घटना, धीमी करें",
+      "text": "सौ मीटर, ज़ोर से ब्रेक, लेन में रहें",
       "path": "/voice/hi/hz_crash_100.mp3",
-      "bytes": 16172,
-      "sha256": "2125f4403d0ea7423e6b49732c0e271cd334d4defa3a4b8255d8a0422536b8a5"
+      "bytes": 17180,
+      "sha256": "1572cf7132845df539ebcb703b111e231f125a1a4829db35430b25a5daf6dec8"
     },
     {
       "key": "hz_crash_150",
       "lang": "hi",
-      "text": "डेढ़ सौ मीटर, दुर्घटना, धीमी करें",
+      "text": "डेढ़ सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_150.mp3",
-      "bytes": 16892,
-      "sha256": "47379e243b930c0d89a4a0243f83d24e530702168464a53b3544c8510145d530"
+      "bytes": 27260,
+      "sha256": "5f0c4110eb7cb2aeca8a19c7a9c7d7774f4e81b67b83befdcdb0590716412421"
     },
     {
       "key": "hz_crash_200",
       "lang": "hi",
-      "text": "दो सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "दो सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_200.mp3",
-      "bytes": 22364,
-      "sha256": "7e9665754fbf3df6b9c7659c23d78cb0d033000ecc52aa32b6b4ab0ca679c168"
+      "bytes": 26828,
+      "sha256": "3d6a6911fff8a3203cdd63ab96ee2ec9a53e106644803157677b55c08b4d71bf"
     },
     {
       "key": "hz_crash_250",
       "lang": "hi",
-      "text": "ढाई सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "ढाई सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_250.mp3",
-      "bytes": 23084,
-      "sha256": "805e02de2775e7405468b33ea7faddc99e3353bce7bdbc900079150de7fb1cfe"
+      "bytes": 27260,
+      "sha256": "c018ec24772160cde8a0396a7b51c8e1dad6d3548eb6eadee221f803e1e9d2ba"
     },
     {
       "key": "hz_crash_300",
       "lang": "hi",
-      "text": "तीन सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "तीन सौ मीटर, अभी गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_300.mp3",
-      "bytes": 22652,
-      "sha256": "489c450befab864f731638ec0101692b3067d047ea28c06d3d97f136e9e4a905"
+      "bytes": 20924,
+      "sha256": "dd4e2400fb51a72657e0883a8f2ad62cd039de5433f1e84ce6f4466d91451eb2"
     },
     {
       "key": "hz_crash_400",
       "lang": "hi",
-      "text": "चार सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "चार सौ मीटर, अभी गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_400.mp3",
-      "bytes": 22652,
-      "sha256": "52d873c8f03d095779d781201dd760db6a4e28ba4f54a7794806e861fa9850d5"
+      "bytes": 20924,
+      "sha256": "820ddf75b4a588cbf4d37a4e8fc4b63c53fc43cdc77d1b0c2e47d37bc1113612"
     },
     {
       "key": "hz_crash_500",
       "lang": "hi",
-      "text": "पाँच सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "पाँच सौ मीटर, अभी गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_500.mp3",
-      "bytes": 22652,
-      "sha256": "f2a1bbac0e394fdf005311431458431daa006a9ac060b71695028827a419b0e3"
+      "bytes": 20924,
+      "sha256": "8d8afcfb09fa74e5320d0ed8ef5084d7f4d231cdcd7a99ef8e022201b5ea7988"
     },
     {
       "key": "hz_crash_600",
       "lang": "hi",
-      "text": "छह सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "छह सौ मीटर, गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_600.mp3",
-      "bytes": 22652,
-      "sha256": "337d8126f7aaa1f0b7b04c1e8faf6f1a8574dd2a839744562d9a0c21a274b825"
+      "bytes": 19772,
+      "sha256": "a708a24dcf815bb9889caa4ff9635b0d863286fc996a24f46ee611125210df02"
     },
     {
       "key": "hz_crash_700",
       "lang": "hi",
-      "text": "सात सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "सात सौ मीटर, गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_700.mp3",
-      "bytes": 23084,
-      "sha256": "d4af56c0fa454e306ea802b5f143b79f95bd05471199ab5caf987c94b1fc2f90"
+      "bytes": 19772,
+      "sha256": "d2f11cbc4d0f540d4e2f051ff018930306c60a5bfb916077a46124b6fd3b6f9e"
     },
     {
       "key": "hz_crash_800",
       "lang": "hi",
-      "text": "आठ सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "आठ सौ मीटर, गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_800.mp3",
-      "bytes": 22364,
-      "sha256": "a0a9ab1b3f58753706d47cd5c0bf2751268f18c73d56927cb04abe4951acae83"
+      "bytes": 19484,
+      "sha256": "37b3bdf4c96365a80d1a89cac56c6b2ee72c9340d73a68e3adb1b2f5721e2df2"
     },
     {
       "key": "hz_crash_900",
       "lang": "hi",
-      "text": "नौ सौ मीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "नौ सौ मीटर, गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_900.mp3",
-      "bytes": 22364,
-      "sha256": "50d7dc3535a9c72611f4eed91574264de2c54dc5f6df3aa8aa3ce25103f889ad"
+      "bytes": 19340,
+      "sha256": "f3ef401f89f2adb08a7d2c8d7623106278b412a93c3cb329786f6808f21ef014"
     },
     {
       "key": "hz_crash_1000",
       "lang": "hi",
-      "text": "एक किलोमीटर आगे दुर्घटना, धीरे करें और लेन न बदलें",
+      "text": "एक किलोमीटर, गति कम करें, आगे दुर्घटना",
       "path": "/voice/hi/hz_crash_1000.mp3",
-      "bytes": 22652,
-      "sha256": "1da249d9e256ea90cb36d3e778cb202232b3bda294a7a15bf59aa3f8809cefea"
+      "bytes": 19628,
+      "sha256": "ae2e461afd375448db15f041e6006a0eb9cd5d2c02dd9d1c4c6cd11274fce9a0"
     },
     {
       "key": "hz_stopped_50",
       "lang": "hi",
-      "text": "पचास मीटर, खड़ा वाहन, धीमी करें",
+      "text": "पचास मीटर, ब्रेक",
       "path": "/voice/hi/hz_stopped_50.mp3",
-      "bytes": 17468,
-      "sha256": "1564b619f0146bc3553bc27c66c94c01d1f0e23a062a2b4be0466a0443acc100"
+      "bytes": 10844,
+      "sha256": "dd39f50e9901cdfe4019e34a7607addf9bfa0a6339450ba3dffc99ec5b922b4c"
     },
     {
       "key": "hz_stopped_100",
       "lang": "hi",
-      "text": "सौ मीटर, खड़ा वाहन, धीमी करें",
+      "text": "सौ मीटर, ज़ोर से ब्रेक, लेन में रहें",
       "path": "/voice/hi/hz_stopped_100.mp3",
-      "bytes": 16028,
-      "sha256": "054e0f9e95d2c1234b1998965b5c064b84d4f83d24129a14d015346e6d491329"
+      "bytes": 17180,
+      "sha256": "1572cf7132845df539ebcb703b111e231f125a1a4829db35430b25a5daf6dec8"
     },
     {
       "key": "hz_stopped_150",
       "lang": "hi",
-      "text": "डेढ़ सौ मीटर, खड़ा वाहन, धीमी करें",
+      "text": "डेढ़ सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_150.mp3",
-      "bytes": 17468,
-      "sha256": "c73f1d05de13dc0a04652fa023d54bdb0337fab5dc9e79d205235a01072fd013"
+      "bytes": 27980,
+      "sha256": "9fa6b1c7bbda7a2a7d86018ec208dcdaa5c2c8cd8f22ff5653b16daac7349bd1"
     },
     {
       "key": "hz_stopped_200",
       "lang": "hi",
-      "text": "दो सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "दो सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_200.mp3",
-      "bytes": 18332,
-      "sha256": "84ff09e413bd5897ac491e78a76dac48b2bf8035a2a28c0bc5b07ffaba8cc0ae"
+      "bytes": 27548,
+      "sha256": "e35bd1e238750010a01dfdc1a1495dcd5f22d7f218b333774564189f8d9cdef1"
     },
     {
       "key": "hz_stopped_250",
       "lang": "hi",
-      "text": "ढाई सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "ढाई सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_250.mp3",
-      "bytes": 18620,
-      "sha256": "63eeff72313035f8704d3ac5c458532fdc1f52fe147d1b1104387a31ac1ba67f"
+      "bytes": 28124,
+      "sha256": "39a78690e49fb9dda6e8c44d0fc7844dddb3aacc1931c68a351965109500f2f2"
     },
     {
       "key": "hz_stopped_300",
       "lang": "hi",
-      "text": "तीन सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "तीन सौ मीटर, अभी गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_300.mp3",
-      "bytes": 18332,
-      "sha256": "4e73e3d92a88696d2b5c54928f04ba93e7f430d9ca48dd34c299d2789cf2c31d"
+      "bytes": 21356,
+      "sha256": "46ec35505dc1d030bb27948dc42b8a6a944df14a4592f7cf6cfb71be935b4689"
     },
     {
       "key": "hz_stopped_400",
       "lang": "hi",
-      "text": "चार सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "चार सौ मीटर, अभी गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_400.mp3",
-      "bytes": 18620,
-      "sha256": "759a68a58ab8237a1c0db0e9948fc490f6f78f19dafdfdfe9e4ed767cab259a7"
+      "bytes": 21788,
+      "sha256": "9a864f2a4d13c5e83885a5126e911f8d3314e19b41ccb0f15150d3c68571a501"
     },
     {
       "key": "hz_stopped_500",
       "lang": "hi",
-      "text": "पाँच सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "पाँच सौ मीटर, अभी गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_500.mp3",
-      "bytes": 18620,
-      "sha256": "1bee8000669ab74c75fa42d4280b3d9680b0c046b75de73efff629d38bf2dca3"
+      "bytes": 21788,
+      "sha256": "dabb27dc87cc92f458a09555a6f534119ee0e9d7c1e137e58beba257c1cfb4f1"
     },
     {
       "key": "hz_stopped_600",
       "lang": "hi",
-      "text": "छह सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "छह सौ मीटर, गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_600.mp3",
-      "bytes": 18620,
-      "sha256": "b43000b912162519d216d8441c7507d60d3b506884d38d08bbea5e9b29dd6ae4"
+      "bytes": 20348,
+      "sha256": "458b32026a6eabac677f99e86747b122462e16d781a0c789d33d4b7f31bac0f8"
     },
     {
       "key": "hz_stopped_700",
       "lang": "hi",
-      "text": "सात सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "सात सौ मीटर, गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_700.mp3",
-      "bytes": 18620,
-      "sha256": "2493d39716eee482ea40585b168036409ef505a2a84595d6cbefec723ca0d57a"
+      "bytes": 20636,
+      "sha256": "593ae1be93412b5fc7b32fbc92609966bf3b9a18326b4877899525cd55d56551"
     },
     {
       "key": "hz_stopped_800",
       "lang": "hi",
-      "text": "आठ सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "आठ सौ मीटर, गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_800.mp3",
-      "bytes": 18332,
-      "sha256": "6a216172f80d8fb3901a96ccd83a27ddaa43dc50a3e801b05e94da8fd17f23cc"
+      "bytes": 19916,
+      "sha256": "5988c862646a326cba05361a748bd15ebfd0c7d8d8f645105fa29db8885a9256"
     },
     {
       "key": "hz_stopped_900",
       "lang": "hi",
-      "text": "नौ सौ मीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "नौ सौ मीटर, गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_900.mp3",
-      "bytes": 18332,
-      "sha256": "7d11401987b46c4ff01a5e76fb0e5f025f07eaeb9f05fd41e099b5139a9e2dec"
+      "bytes": 19916,
+      "sha256": "1ecbae1e7e90c28c2bd4e7de63e88e0f884b0d2d615ff96d746677ff5f037d6d"
     },
     {
       "key": "hz_stopped_1000",
       "lang": "hi",
-      "text": "एक किलोमीटर आगे खड़ा वाहन, धीरे करें",
+      "text": "एक किलोमीटर, गति कम करें, आगे खड़ा वाहन",
       "path": "/voice/hi/hz_stopped_1000.mp3",
-      "bytes": 18332,
-      "sha256": "02a170a1f92dfb3fc4a1fd83cb15cbfea4137d76a840acfe773b65e54b2ff4b5"
+      "bytes": 20060,
+      "sha256": "ae463a7caf0b9b50bece6d75fd380f99b7d3f0f2c6168787b1a375fd05e219f5"
     },
     {
       "key": "hz_manual_50",
       "lang": "hi",
-      "text": "पचास मीटर, खतरा, सावधान",
+      "text": "पचास मीटर, ब्रेक",
       "path": "/voice/hi/hz_manual_50.mp3",
-      "bytes": 15884,
-      "sha256": "c374b65e24f64c8be82e653a5d4a816c1b04d5f9a8db0a9ab974fce8cd210e1d"
+      "bytes": 10844,
+      "sha256": "dd39f50e9901cdfe4019e34a7607addf9bfa0a6339450ba3dffc99ec5b922b4c"
     },
     {
       "key": "hz_manual_100",
       "lang": "hi",
-      "text": "सौ मीटर, खतरा, सावधान",
+      "text": "सौ मीटर, ज़ोर से ब्रेक, लेन में रहें",
       "path": "/voice/hi/hz_manual_100.mp3",
-      "bytes": 14732,
-      "sha256": "b2d47d97a0657db3e4e63fc5b68f684aa9210cb5d99059a81301bab2468ede49"
+      "bytes": 17180,
+      "sha256": "1572cf7132845df539ebcb703b111e231f125a1a4829db35430b25a5daf6dec8"
     },
     {
       "key": "hz_manual_150",
       "lang": "hi",
-      "text": "डेढ़ सौ मीटर, खतरा, सावधान",
+      "text": "डेढ़ सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_150.mp3",
-      "bytes": 15884,
-      "sha256": "5154c207df6ff5d45ec99b98c475e3f8c61aa57e97cea790037cd20002aea9a5"
+      "bytes": 29564,
+      "sha256": "ca80440c6d562af5853807531524cc40e0e746f56e0ca8b9cabb455743460e6c"
     },
     {
       "key": "hz_manual_200",
       "lang": "hi",
-      "text": "दो सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "दो सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_200.mp3",
-      "bytes": 21068,
-      "sha256": "ecbf09433fcef42d39b7bc890d6e86529dca2954237079d34886abd5a5957dc0"
+      "bytes": 29132,
+      "sha256": "358661f083d8395fb011e6bfe1356c74fa645af2d4bf9a30010a2472c0b5ccb3"
     },
     {
       "key": "hz_manual_250",
       "lang": "hi",
-      "text": "ढाई सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "ढाई सौ मीटर, तेज़ी से गति कम करें, लेन में रहें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_250.mp3",
-      "bytes": 21644,
-      "sha256": "9d4ad3d2d05679c3fde3488ce56553db9f07f50aa7b965eacc3d7569f772dacf"
+      "bytes": 29564,
+      "sha256": "e8c52a3aa2ad000018e4e284c59ae3ed4b7b1a116a251db440811a0f28a65f41"
     },
     {
       "key": "hz_manual_300",
       "lang": "hi",
-      "text": "तीन सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "तीन सौ मीटर, अभी गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_300.mp3",
-      "bytes": 21500,
-      "sha256": "01310ad9d73e370c6cb6647d52b7dc874a36fa228cdc7806a1948b73e2cb902e"
+      "bytes": 22940,
+      "sha256": "a14155a765de2b5281f4dd9b0f2013bac998f86659cc2a7b84607cdfa6bcd18b"
     },
     {
       "key": "hz_manual_400",
       "lang": "hi",
-      "text": "चार सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "चार सौ मीटर, अभी गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_400.mp3",
-      "bytes": 21500,
-      "sha256": "888f5b3b4e1e811422d7f635c0b0fe8435f6f3d6ae7030f14d8b0063241399e8"
+      "bytes": 23372,
+      "sha256": "7623626c128ef198815bfd74cc938cf9396b911e00ed977ec4046b2d350ab742"
     },
     {
       "key": "hz_manual_500",
       "lang": "hi",
-      "text": "पाँच सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "पाँच सौ मीटर, अभी गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_500.mp3",
-      "bytes": 21500,
-      "sha256": "61a2ceab382a83be6a83ac2a5ea265cea25d8740d508526c1af52045e911ecd7"
+      "bytes": 23372,
+      "sha256": "16f7409835dd895dcf9e88900ca4db574c14fd472137020f8df90d82bef99aa2"
     },
     {
       "key": "hz_manual_600",
       "lang": "hi",
-      "text": "छह सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "छह सौ मीटर, गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_600.mp3",
-      "bytes": 21788,
-      "sha256": "2dfe5a965fea6276a7eaf4efd09e63e98b0da0c6f5cf37438dda5a73076c064c"
+      "bytes": 22076,
+      "sha256": "c6a2299bc17bc84b2cd30445965067d50db05502f00e66194746050fea6c3e2b"
     },
     {
       "key": "hz_manual_700",
       "lang": "hi",
-      "text": "सात सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "सात सौ मीटर, गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_700.mp3",
-      "bytes": 21788,
-      "sha256": "d43f53926f3492f165d4a5d8c82cb6ed5268ec1f00df2b687f40b51be4fea330"
+      "bytes": 22220,
+      "sha256": "8e707ed389b378c88ac7591df479e42bba5181b190f02bee2d543d9f425b7a8b"
     },
     {
       "key": "hz_manual_800",
       "lang": "hi",
-      "text": "आठ सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "आठ सौ मीटर, गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_800.mp3",
-      "bytes": 21356,
-      "sha256": "e535a2262db206608b9ace13a34396b0ee575078c29670cc80aeca0a97cacde7"
+      "bytes": 21500,
+      "sha256": "44c7c70dd8281423d5bb20e336fc927c2e8e38b9c99f9fac970bb486cc8caa26"
     },
     {
       "key": "hz_manual_900",
       "lang": "hi",
-      "text": "नौ सौ मीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "नौ सौ मीटर, गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_900.mp3",
-      "bytes": 21068,
-      "sha256": "a73d6133a7abfb2beedf8e30cd19d93fccc04117551f35c3c741e9376d113f74"
+      "bytes": 21500,
+      "sha256": "862a092f87f8269d76ce05395da0412876e36a84d238cb9427d137709852aa50"
     },
     {
       "key": "hz_manual_1000",
       "lang": "hi",
-      "text": "एक किलोमीटर आगे खतरे की सूचना, सावधान रहें",
+      "text": "एक किलोमीटर, गति कम करें, आगे खतरे की सूचना",
       "path": "/voice/hi/hz_manual_1000.mp3",
-      "bytes": 21500,
-      "sha256": "da376aa8d8587eb44778a17e750e52c0a914d487745946ac952fde82cb8fbd74"
+      "bytes": 21788,
+      "sha256": "0fcf67752859259c50aceb11989a7f55b214a43448dbc30bcadc47d9504d632d"
     },
     {
       "key": "hz_generic",
@@ -457,426 +457,426 @@
     {
       "key": "hz_generic_close",
       "lang": "en",
-      "text": "Hazard very close, stay alert",
+      "text": "Brake firmly, hazard very close",
       "path": "/voice/en/hz_generic_close.mp3",
       "bytes": 14444,
-      "sha256": "2899b87b18737cd53264d5a5be9dbfa878174b5fb48d2b10e0081e605931b0ba"
+      "sha256": "8b3a790a485b9c0e200f67a954fc0b33fcb7cd096a36bc8b0b51a6737d6aa81d"
     },
     {
       "key": "hz_brake_50",
       "lang": "en",
-      "text": "fifty metres, slow down",
+      "text": "Fifty metres, Brake",
       "path": "/voice/en/hz_brake_50.mp3",
-      "bytes": 12284,
-      "sha256": "cac413028539fbd82e2839d5d4a16b069333ff8da16518ae959ef73963b3f4c9"
+      "bytes": 10556,
+      "sha256": "a99f26022468389514d56053c99df3c0223281223603f9825fd47096f2512fbd"
     },
     {
       "key": "hz_brake_100",
       "lang": "en",
-      "text": "one hundred metres, slow down",
+      "text": "One hundred metres, brake firmly, stay in lane",
       "path": "/voice/en/hz_brake_100.mp3",
-      "bytes": 13580,
-      "sha256": "346110e0238e9f5595246de623920a0954aca79163002bc5f8e6e1d8a8c7cd99"
+      "bytes": 19484,
+      "sha256": "4bf3feb0f4da7929767b1a25a6aab09dbcf52be80fc397b175cf25b6f40d9946"
     },
     {
       "key": "hz_brake_150",
       "lang": "en",
-      "text": "one fifty metres, slow down",
+      "text": "One fifty metres, slow down hard, stay in lane, traffic slowing ahead",
       "path": "/voice/en/hz_brake_150.mp3",
-      "bytes": 13724,
-      "sha256": "ab0fb5f91b08af55fa6e755e62b608182bd7c5f1e3035a9067eb2db5658033e7"
+      "bytes": 26828,
+      "sha256": "247106ca012531583bec540c6af932e2694c804d319296618218c518b6f35ad6"
     },
     {
       "key": "hz_brake_200",
       "lang": "en",
-      "text": "Hazard two hundred metres ahead, slow down",
+      "text": "Two hundred metres, slow down hard, stay in lane, traffic slowing ahead",
       "path": "/voice/en/hz_brake_200.mp3",
-      "bytes": 17180,
-      "sha256": "9bddff0418523c426e1685764841ae6ef81668ccc11ba4f737c52ee0d859f077"
+      "bytes": 26828,
+      "sha256": "a4dd273e9a3c2d52614ec05cd16c7864e78ecc77b7e31080b1fdfa948a37e68e"
     },
     {
       "key": "hz_brake_250",
       "lang": "en",
-      "text": "Hazard two hundred and fifty metres ahead, slow down",
+      "text": "Two fifty metres, slow down hard, stay in lane, traffic slowing ahead",
       "path": "/voice/en/hz_brake_250.mp3",
-      "bytes": 19916,
-      "sha256": "e7fbc3cc20ddb9dd0a443163fae67a8b80249e00fade88535444eb314a5fcf77"
+      "bytes": 26972,
+      "sha256": "4d6948837f603a24fbcc17681bdaaff3cb03df415e140811794440dd63e12dfb"
     },
     {
       "key": "hz_brake_300",
       "lang": "en",
-      "text": "Hazard three hundred metres ahead, slow down",
+      "text": "Three hundred metres, reduce speed now, traffic slowing ahead",
       "path": "/voice/en/hz_brake_300.mp3",
-      "bytes": 17468,
-      "sha256": "0bea196e6784100fc0010398c6da4e9bd5d3c83855cb5f937193ad25daf1cafa"
+      "bytes": 23084,
+      "sha256": "59ec61ba564a381bcdb4ebdd9caf3e35613e99ab89468d70e9b3481dbd42aeea"
     },
     {
       "key": "hz_brake_400",
       "lang": "en",
-      "text": "Hazard four hundred metres ahead, slow down",
+      "text": "Four hundred metres, reduce speed now, traffic slowing ahead",
       "path": "/voice/en/hz_brake_400.mp3",
-      "bytes": 17900,
-      "sha256": "a55285fae0195346eb13b5aeb9f9d190aa9fe30541ef45621c20f2a2ccf163da"
+      "bytes": 23228,
+      "sha256": "9404f82f34c14ad5b0dc02fb91af9cb7b5282d4f6eeee6fb31efbe673e439d9d"
     },
     {
       "key": "hz_brake_500",
       "lang": "en",
-      "text": "Hazard five hundred metres ahead, slow down",
+      "text": "Five hundred metres, reduce speed now, traffic slowing ahead",
       "path": "/voice/en/hz_brake_500.mp3",
-      "bytes": 18332,
-      "sha256": "babdaf4314daad3e8884d8782c9553b50cc462f6349bbaf058af37ce303a2d3d"
+      "bytes": 23660,
+      "sha256": "72ac63c6b0f2b3f336aa19104861cefdddb2b769b7b241417f9b2888dde547c2"
     },
     {
       "key": "hz_brake_600",
       "lang": "en",
-      "text": "Hazard six hundred metres ahead, slow down",
+      "text": "Six hundred metres, reduce speed, traffic slowing ahead",
       "path": "/voice/en/hz_brake_600.mp3",
-      "bytes": 17900,
-      "sha256": "32a86de398d8f6e97321f95fefbfa2a59e6311414d13278ad7f751a79697e1a8"
+      "bytes": 22364,
+      "sha256": "c0703ceac90962eda6492192139afc203495162401da1a609769ef690a143410"
     },
     {
       "key": "hz_brake_700",
       "lang": "en",
-      "text": "Hazard seven hundred metres ahead, slow down",
+      "text": "Seven hundred metres, reduce speed, traffic slowing ahead",
       "path": "/voice/en/hz_brake_700.mp3",
-      "bytes": 18332,
-      "sha256": "30ca83144ffab8c7614b507ddb7dcaa8af127172bb962df82a3c5cc6c16686bc"
+      "bytes": 22364,
+      "sha256": "1c7e80f54839f0ebebbcf9c357b47ee4194e18111cf73368d516bed851973d23"
     },
     {
       "key": "hz_brake_800",
       "lang": "en",
-      "text": "Hazard eight hundred metres ahead, slow down",
+      "text": "Eight hundred metres, reduce speed, traffic slowing ahead",
       "path": "/voice/en/hz_brake_800.mp3",
-      "bytes": 17900,
-      "sha256": "92f005134d85eb751bb9d01b3e0ad75aa23523e71db51065766acef81a59e62a"
+      "bytes": 21644,
+      "sha256": "9dc962ba6d008f607175a6449dd90ad5cdb71ef05f9c29127d790bcfd64bd4fc"
     },
     {
       "key": "hz_brake_900",
       "lang": "en",
-      "text": "Hazard nine hundred metres ahead, slow down",
+      "text": "Nine hundred metres, reduce speed, traffic slowing ahead",
       "path": "/voice/en/hz_brake_900.mp3",
-      "bytes": 17900,
-      "sha256": "ee8ca53c26020edf571b85ece94236aff4cb9c05531a9ebac6b45bd00143e5da"
+      "bytes": 21932,
+      "sha256": "e2a3d2865b9d8c07d298a852b2780a35b7cae13d0b7d6513bb6572ff6621268e"
     },
     {
       "key": "hz_brake_1000",
       "lang": "en",
-      "text": "Hazard one kilometre ahead, slow down",
+      "text": "One kilometre, reduce speed, traffic slowing ahead",
       "path": "/voice/en/hz_brake_1000.mp3",
-      "bytes": 17180,
-      "sha256": "ad4c5457a8cfdf424e854386f5f3c0f766f85ccc470d707862e1d9adc694700a"
+      "bytes": 20060,
+      "sha256": "d4fdecd82c4129ad6cbc5ee0fb0f1ea9bc9f05962b4df9a2c4563e627271a87e"
     },
     {
       "key": "hz_crash_50",
       "lang": "en",
-      "text": "fifty metres, accident, slow down",
+      "text": "Fifty metres, Brake",
       "path": "/voice/en/hz_crash_50.mp3",
-      "bytes": 16316,
-      "sha256": "e34c7c7a0d8bfc110d591aa746c8891be9daeaefaa08b12c361329620b13df72"
+      "bytes": 10556,
+      "sha256": "a99f26022468389514d56053c99df3c0223281223603f9825fd47096f2512fbd"
     },
     {
       "key": "hz_crash_100",
       "lang": "en",
-      "text": "one hundred metres, accident, slow down",
+      "text": "One hundred metres, brake firmly, stay in lane",
       "path": "/voice/en/hz_crash_100.mp3",
-      "bytes": 17756,
-      "sha256": "6ff9255453c7ea2ad6283cd21c19fd69b3dc250537411a88a0655f135e3a501d"
+      "bytes": 19484,
+      "sha256": "4bf3feb0f4da7929767b1a25a6aab09dbcf52be80fc397b175cf25b6f40d9946"
     },
     {
       "key": "hz_crash_150",
       "lang": "en",
-      "text": "one fifty metres, accident, slow down",
+      "text": "One fifty metres, slow down hard, stay in lane, accident ahead",
       "path": "/voice/en/hz_crash_150.mp3",
-      "bytes": 17468,
-      "sha256": "55f2af5ba5f5d6f4e4e784407c3512bd2dc95ecc7bc494baae2604da6b6c9ec7"
+      "bytes": 25820,
+      "sha256": "3161bd22ea2e1495cf72befc40ac05e36ff18b1cb075c0fa4421f04f67c33258"
     },
     {
       "key": "hz_crash_200",
       "lang": "en",
-      "text": "Accident two hundred metres ahead, slow down and stay in lane",
+      "text": "Two hundred metres, slow down hard, stay in lane, accident ahead",
       "path": "/voice/en/hz_crash_200.mp3",
-      "bytes": 21932,
-      "sha256": "3419bde69b07cba896bd20d16e093ec318fe9461c4b3f9d3b11358680e9d641b"
+      "bytes": 25388,
+      "sha256": "b2b86f55a257d22f7a8f836c0475299db25afb7b8a374b6e1f068267339a1cb7"
     },
     {
       "key": "hz_crash_250",
       "lang": "en",
-      "text": "Accident two hundred and fifty metres ahead, slow down and stay in lane",
+      "text": "Two fifty metres, slow down hard, stay in lane, accident ahead",
       "path": "/voice/en/hz_crash_250.mp3",
-      "bytes": 24380,
-      "sha256": "922fd0c3b27bb51a44493ee1bddc00092493c94debe1db33baee1027675b3446"
+      "bytes": 25388,
+      "sha256": "9ccfebd3fe0855a5d73df1787a10b8b962a235cae7b29df6b9460469c4f755bd"
     },
     {
       "key": "hz_crash_300",
       "lang": "en",
-      "text": "Accident three hundred metres ahead, slow down and stay in lane",
+      "text": "Three hundred metres, reduce speed now, accident ahead",
       "path": "/voice/en/hz_crash_300.mp3",
-      "bytes": 22220,
-      "sha256": "5c4a932a4a5a66b2bd6e0d36259a9d73cde89486c5be86342fad57fe4c137071"
+      "bytes": 21644,
+      "sha256": "e14dfdddae43833baf750be85c4c0abc7ba6528e00f817fe89ef11cbf3a72f0a"
     },
     {
       "key": "hz_crash_400",
       "lang": "en",
-      "text": "Accident four hundred metres ahead, slow down and stay in lane",
+      "text": "Four hundred metres, reduce speed now, accident ahead",
       "path": "/voice/en/hz_crash_400.mp3",
-      "bytes": 22508,
-      "sha256": "70fa5e33f02020bb6357df3277426d77397b7646188511d1ae19e64e5df58018"
+      "bytes": 21932,
+      "sha256": "a1f3d0e7fc4e0911602290a3f9c63809a79daf03623627c2685622db9e5567e5"
     },
     {
       "key": "hz_crash_500",
       "lang": "en",
-      "text": "Accident five hundred metres ahead, slow down and stay in lane",
+      "text": "Five hundred metres, reduce speed now, accident ahead",
       "path": "/voice/en/hz_crash_500.mp3",
-      "bytes": 22508,
-      "sha256": "20f35eb9187a2120249cd64ca79cb6dc3249b9c8a1473bcc9e3a0ca3fc3e1577"
+      "bytes": 22364,
+      "sha256": "49e4fba8c9db390076d5db7be1b16236c8b9ff43e3f42fa014b821a90c3c9093"
     },
     {
       "key": "hz_crash_600",
       "lang": "en",
-      "text": "Accident six hundred metres ahead, slow down and stay in lane",
+      "text": "Six hundred metres, reduce speed, accident ahead",
       "path": "/voice/en/hz_crash_600.mp3",
-      "bytes": 22508,
-      "sha256": "276c5a919c8ba628d23cbeab53a94016e9a8671a5893b5d2a5026de39cec2d6b"
+      "bytes": 20780,
+      "sha256": "26a5a01b716cfccc1492390cf99ad70e71b00206ba9f9c5255271149ec7c56d2"
     },
     {
       "key": "hz_crash_700",
       "lang": "en",
-      "text": "Accident seven hundred metres ahead, slow down and stay in lane",
+      "text": "Seven hundred metres, reduce speed, accident ahead",
       "path": "/voice/en/hz_crash_700.mp3",
-      "bytes": 22652,
-      "sha256": "d1b05cdc301e3b262000e736169616a5ca428c7bad32a116256c1b9dfea874a9"
+      "bytes": 20780,
+      "sha256": "aabbe23353dae1d264bd6332a5a2ea660d4916f0c536b77d7eca45903688d170"
     },
     {
       "key": "hz_crash_800",
       "lang": "en",
-      "text": "Accident eight hundred metres ahead, slow down and stay in lane",
+      "text": "Eight hundred metres, reduce speed, accident ahead",
       "path": "/voice/en/hz_crash_800.mp3",
-      "bytes": 22508,
-      "sha256": "4056490edb81d05128dd7154b79e43a3f9e9d651d0293f54c99cd1c82842d5d3"
+      "bytes": 20060,
+      "sha256": "faa47e6def11f3f5493e09b76eaaaaf109d8b4ba5bfd2996c9f3cb326539bcad"
     },
     {
       "key": "hz_crash_900",
       "lang": "en",
-      "text": "Accident nine hundred metres ahead, slow down and stay in lane",
+      "text": "Nine hundred metres, reduce speed, accident ahead",
       "path": "/voice/en/hz_crash_900.mp3",
-      "bytes": 22364,
-      "sha256": "1568d0cffbb78b3c77c820ebe6016c804d8a29aaed5789215f183d51ca41d275"
+      "bytes": 20492,
+      "sha256": "3aad64cb20860ea91c5c859805b1876fc9336bd9fde1e4ebc0c6ced8a7fb2131"
     },
     {
       "key": "hz_crash_1000",
       "lang": "en",
-      "text": "Accident one kilometre ahead, slow down and stay in lane",
+      "text": "One kilometre, reduce speed, accident ahead",
       "path": "/voice/en/hz_crash_1000.mp3",
-      "bytes": 21644,
-      "sha256": "2c136d7e0d328bf5f6b2701fb385f2aaa0205d636f2a3281e9dea2d8b8d3cd27"
+      "bytes": 19196,
+      "sha256": "ce5fa21dade446cdf8d1a0e03244599750133be03da4f1f5563e3839b833f2d4"
     },
     {
       "key": "hz_stopped_50",
       "lang": "en",
-      "text": "fifty metres, stopped vehicle, slow down",
+      "text": "Fifty metres, Brake",
       "path": "/voice/en/hz_stopped_50.mp3",
-      "bytes": 17900,
-      "sha256": "74274b09f3c051fa82c90392de5d59afed7602b8da69d00562995cf541ca9688"
+      "bytes": 10556,
+      "sha256": "a99f26022468389514d56053c99df3c0223281223603f9825fd47096f2512fbd"
     },
     {
       "key": "hz_stopped_100",
       "lang": "en",
-      "text": "one hundred metres, stopped vehicle, slow down",
+      "text": "One hundred metres, brake firmly, stay in lane",
       "path": "/voice/en/hz_stopped_100.mp3",
       "bytes": 19484,
-      "sha256": "90cb6af4efe8ad33a246d5b7c0e97b1d78f9ae2f8612c0b1e1bf431e89a0e2d8"
+      "sha256": "4bf3feb0f4da7929767b1a25a6aab09dbcf52be80fc397b175cf25b6f40d9946"
     },
     {
       "key": "hz_stopped_150",
       "lang": "en",
-      "text": "one fifty metres, stopped vehicle, slow down",
+      "text": "One fifty metres, slow down hard, stay in lane, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_150.mp3",
-      "bytes": 19052,
-      "sha256": "56ee26b3a47024d3b23f604d3a2fae8417b96ce2d430a930d2100be5c8cbc27d"
+      "bytes": 26828,
+      "sha256": "f1bd5fd7e93e8dac0ae6e2a8ac6042bf6ce48d52a26776c579ded2c5318f6992"
     },
     {
       "key": "hz_stopped_200",
       "lang": "en",
-      "text": "Stopped vehicle two hundred metres ahead, slow down",
+      "text": "Two hundred metres, slow down hard, stay in lane, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_200.mp3",
-      "bytes": 19772,
-      "sha256": "af63ea004988363b8cc100b96c888e132ac14399c81a3f9a8849a62ff48d865b"
+      "bytes": 26828,
+      "sha256": "e785a2014b4f8cab04c6b8892a8cb2578ccc10d611cf33c37bc86e7840a179c9"
     },
     {
       "key": "hz_stopped_250",
       "lang": "en",
-      "text": "Stopped vehicle two hundred and fifty metres ahead, slow down",
+      "text": "Two fifty metres, slow down hard, stay in lane, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_250.mp3",
-      "bytes": 23084,
-      "sha256": "bea07dc660aeee8ea6eab6c85958955ee2e25633c005340db784c77db1cd24c1"
+      "bytes": 26828,
+      "sha256": "c29eefaeda8a3d4e2354985282ece9f3add3c823356bc055730976ab88f92da2"
     },
     {
       "key": "hz_stopped_300",
       "lang": "en",
-      "text": "Stopped vehicle three hundred metres ahead, slow down",
+      "text": "Three hundred metres, reduce speed now, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_300.mp3",
-      "bytes": 20060,
-      "sha256": "953345ced24a4b92cd54df822187275ef88137832f382051e101539a560e0b9f"
+      "bytes": 22796,
+      "sha256": "07b6ac7cf35f358dc67e58bbe35e3a92da825aa20e31a4745fda391398b71dab"
     },
     {
       "key": "hz_stopped_400",
       "lang": "en",
-      "text": "Stopped vehicle four hundred metres ahead, slow down",
+      "text": "Four hundred metres, reduce speed now, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_400.mp3",
-      "bytes": 19628,
-      "sha256": "da4854685caeafd59b88342ae435f49f02fd4d5f80c467608edb18dc5c2f2723"
+      "bytes": 23084,
+      "sha256": "ea388cab19f0e1736f79fc8c9a75599fdeb9c183ae639d19576bc5b6959cb977"
     },
     {
       "key": "hz_stopped_500",
       "lang": "en",
-      "text": "Stopped vehicle five hundred metres ahead, slow down",
+      "text": "Five hundred metres, reduce speed now, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_500.mp3",
-      "bytes": 20492,
-      "sha256": "c8fe4bfcb8f35a40d45e9be772cc358eff43471a7740aa3ec7b85e1411d80f7f"
+      "bytes": 23516,
+      "sha256": "811abc0baf1d5ee4f3f0d810c6ae26ff7182f57165511f7fa7104e29daeaf2a9"
     },
     {
       "key": "hz_stopped_600",
       "lang": "en",
-      "text": "Stopped vehicle six hundred metres ahead, slow down",
+      "text": "Six hundred metres, reduce speed, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_600.mp3",
-      "bytes": 20492,
-      "sha256": "31889498e4d82cf1ed19dc9f6f2b5f9474b3dc189d3218dba4787533f920aef8"
+      "bytes": 22796,
+      "sha256": "4d8a16bf92f37561d67315800089487cc91e87895756101f1d439a28d0f5036e"
     },
     {
       "key": "hz_stopped_700",
       "lang": "en",
-      "text": "Stopped vehicle seven hundred metres ahead, slow down",
+      "text": "Seven hundred metres, reduce speed, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_700.mp3",
-      "bytes": 20492,
-      "sha256": "5de90dcd11f1becd919b66f6873ea5bac201ec8c15331cf66ceacd3bdb42d8d4"
+      "bytes": 22940,
+      "sha256": "8baeab6421dc1f2746aa9406e813c417d74764a3465c0b76d5a2ae99b130800f"
     },
     {
       "key": "hz_stopped_800",
       "lang": "en",
-      "text": "Stopped vehicle eight hundred metres ahead, slow down",
+      "text": "Eight hundred metres, reduce speed, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_800.mp3",
-      "bytes": 20060,
-      "sha256": "fb42155aa6fa105345b02cca4443b3d2e17f4cba0b3c6c9bcbb1d7b978ac9f11"
+      "bytes": 21932,
+      "sha256": "f41efea78d581a00225dea4689838a3faa8d0780ac68df1fd7e2900d96dcdc57"
     },
     {
       "key": "hz_stopped_900",
       "lang": "en",
-      "text": "Stopped vehicle nine hundred metres ahead, slow down",
+      "text": "Nine hundred metres, reduce speed, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_900.mp3",
-      "bytes": 20060,
-      "sha256": "b29440eea1fee6e6372b6a00b60f722f0abe3e550a4d2bef606ae5ab0ed75826"
+      "bytes": 21932,
+      "sha256": "4e7411c34cbca381782c91aac2553d60ef4f5dda234fa36be81708b2d292b0ea"
     },
     {
       "key": "hz_stopped_1000",
       "lang": "en",
-      "text": "Stopped vehicle one kilometre ahead, slow down",
+      "text": "One kilometre, reduce speed, stopped vehicle ahead",
       "path": "/voice/en/hz_stopped_1000.mp3",
-      "bytes": 19052,
-      "sha256": "db07052a46c6d9a5e0f99736741fff4febc3d3422bd76c7609a78b65f141640b"
+      "bytes": 20492,
+      "sha256": "9ad728a42dae9d3a0862f72a0df29fc95a36a8d05d4028e46a81012f4ccce457"
     },
     {
       "key": "hz_manual_50",
       "lang": "en",
-      "text": "fifty metres, hazard, stay alert",
+      "text": "Fifty metres, Brake",
       "path": "/voice/en/hz_manual_50.mp3",
-      "bytes": 16460,
-      "sha256": "347915c03324e5e7089aeb4e391f25e2f772b09c2baaa43e8a2204c3465e4c4b"
+      "bytes": 10556,
+      "sha256": "a99f26022468389514d56053c99df3c0223281223603f9825fd47096f2512fbd"
     },
     {
       "key": "hz_manual_100",
       "lang": "en",
-      "text": "one hundred metres, hazard, stay alert",
+      "text": "One hundred metres, brake firmly, stay in lane",
       "path": "/voice/en/hz_manual_100.mp3",
-      "bytes": 18188,
-      "sha256": "ad0afa5522681934ff13d2186982c16694f556d70df9b51551db21ed134720d6"
+      "bytes": 19484,
+      "sha256": "4bf3feb0f4da7929767b1a25a6aab09dbcf52be80fc397b175cf25b6f40d9946"
     },
     {
       "key": "hz_manual_150",
       "lang": "en",
-      "text": "one fifty metres, hazard, stay alert",
+      "text": "One fifty metres, slow down hard, stay in lane, hazard reported ahead",
       "path": "/voice/en/hz_manual_150.mp3",
-      "bytes": 17900,
-      "sha256": "a4d35b4d34199c7f4e2c485671ee75cdf2a69f14faa8d11b72edc0a768f76e40"
+      "bytes": 27980,
+      "sha256": "624846ec1c22699ced909e348fd59faa60e347c3ed0b81e31a45819c1cacc5b3"
     },
     {
       "key": "hz_manual_200",
       "lang": "en",
-      "text": "Hazard reported two hundred metres ahead, stay alert",
+      "text": "Two hundred metres, slow down hard, stay in lane, hazard reported ahead",
       "path": "/voice/en/hz_manual_200.mp3",
-      "bytes": 20636,
-      "sha256": "71634d19091ccc628c2b94d06ae088bd49c4bc2744567a9fb6fc28b9f13aea38"
+      "bytes": 27692,
+      "sha256": "88caa5560398b87697e89f0fd2e18a91bea80f3149c622e76e6763cd5d2b6827"
     },
     {
       "key": "hz_manual_250",
       "lang": "en",
-      "text": "Hazard reported two hundred and fifty metres ahead, stay alert",
+      "text": "Two fifty metres, slow down hard, stay in lane, hazard reported ahead",
       "path": "/voice/en/hz_manual_250.mp3",
-      "bytes": 23516,
-      "sha256": "695706466807e4be59323db9fa7e178350a66c735636cb19898002baf31f667b"
+      "bytes": 27692,
+      "sha256": "0f0a785f7b7ec7a98829cd0117c014fcbffab36981348d449ca35a9afe1804da"
     },
     {
       "key": "hz_manual_300",
       "lang": "en",
-      "text": "Hazard reported three hundred metres ahead, stay alert",
+      "text": "Three hundred metres, reduce speed now, hazard reported ahead",
       "path": "/voice/en/hz_manual_300.mp3",
-      "bytes": 20924,
-      "sha256": "0d66bdd24f9050167c45d04fc8482385b1843f2ce40c6bc0c7329c95821b08d4"
+      "bytes": 23516,
+      "sha256": "e1873a7311bbf6ffef6f0aac65c83772f7804d7ea7c33c8079ca3e6daa5f824c"
     },
     {
       "key": "hz_manual_400",
       "lang": "en",
-      "text": "Hazard reported four hundred metres ahead, stay alert",
+      "text": "Four hundred metres, reduce speed now, hazard reported ahead",
       "path": "/voice/en/hz_manual_400.mp3",
-      "bytes": 21356,
-      "sha256": "516d1ee022da051c66f4471f0efcf60edc540a2dfe9905e4252fa23d493c62bf"
+      "bytes": 24236,
+      "sha256": "e4556e1125f3fab58a5606f5524fa9be2048953f17675438955c2946b9715e5d"
     },
     {
       "key": "hz_manual_500",
       "lang": "en",
-      "text": "Hazard reported five hundred metres ahead, stay alert",
+      "text": "Five hundred metres, reduce speed now, hazard reported ahead",
       "path": "/voice/en/hz_manual_500.mp3",
-      "bytes": 21356,
-      "sha256": "f1dafbd891238e3d3461e332b7ea8e107993e924089217e48cf5ae09b29a5f79"
+      "bytes": 24236,
+      "sha256": "d5a4c3574cfe5ca190f04e4bf99953bac185b0c4d76fd68b380af3999f8a4819"
     },
     {
       "key": "hz_manual_600",
       "lang": "en",
-      "text": "Hazard reported six hundred metres ahead, stay alert",
+      "text": "Six hundred metres, reduce speed, hazard reported ahead",
       "path": "/voice/en/hz_manual_600.mp3",
-      "bytes": 21356,
-      "sha256": "ee8e1024d411316ccf3fcfc12c2381c45cbd01f602ab291f491f08ef76cdbe59"
+      "bytes": 22940,
+      "sha256": "19ab319b757870b07707a4199323f5eaa3fc359cc630f447533f993e1028f39f"
     },
     {
       "key": "hz_manual_700",
       "lang": "en",
-      "text": "Hazard reported seven hundred metres ahead, stay alert",
+      "text": "Seven hundred metres, reduce speed, hazard reported ahead",
       "path": "/voice/en/hz_manual_700.mp3",
-      "bytes": 21644,
-      "sha256": "d81a5dfb13bfe3d4c22719dbb1ee10c3634b1edb59ffb0cb6a5636f0c1d83086"
+      "bytes": 22940,
+      "sha256": "b02b3d2eea287121d8d8917d4ba77876ae5e2a00951dfbe223df1c16666a9af3"
     },
     {
       "key": "hz_manual_800",
       "lang": "en",
-      "text": "Hazard reported eight hundred metres ahead, stay alert",
+      "text": "Eight hundred metres, reduce speed, hazard reported ahead",
       "path": "/voice/en/hz_manual_800.mp3",
-      "bytes": 21356,
-      "sha256": "0964b90b010a2344c4bf7a872745bae59b27c8303e98db292bb588f8f3905cb5"
+      "bytes": 22364,
+      "sha256": "616fe61979a128abb7773d8cdf1ab4221c57e388a3710a6213ef763b84d7ad66"
     },
     {
       "key": "hz_manual_900",
       "lang": "en",
-      "text": "Hazard reported nine hundred metres ahead, stay alert",
+      "text": "Nine hundred metres, reduce speed, hazard reported ahead",
       "path": "/voice/en/hz_manual_900.mp3",
-      "bytes": 21356,
-      "sha256": "1d2aa55f563dbf115e97a3edfcda6875706d28c19ac6bb8f885955fdfc2a5cd0"
+      "bytes": 22652,
+      "sha256": "48b12f46deda3b95aee75a4f6c89b22a62ba7d2f28eb2b390002b9cb13bfd851"
     },
     {
       "key": "hz_manual_1000",
       "lang": "en",
-      "text": "Hazard reported one kilometre ahead, stay alert",
+      "text": "One kilometre, reduce speed, hazard reported ahead",
       "path": "/voice/en/hz_manual_1000.mp3",
-      "bytes": 20060,
-      "sha256": "bd89de03755e303c1dfaa1ba618d23ae17c54ba8f86da60a4d603574452422fd"
+      "bytes": 20924,
+      "sha256": "059781071fa65442fb595adeeca33388cd1b59d1f54a32c39927fed324a5d7d2"
     }
   ]
 }
