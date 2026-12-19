@@ -7,6 +7,8 @@ export type MapConnectionStatus =
   | "OFFLINE"
   | "ERROR";
 
+export type TelemetryHealth = "live" | "stale" | "fallback" | "offline";
+
 export type FogDensityLevel = "DENSE" | "MODERATE" | "PATCHY";
 
 export interface FogCorridorZone {
@@ -43,6 +45,10 @@ export interface LiveMapViewProps {
   externalStatus?: MapConnectionStatus;
   externalFleet?: FleetFrame | null;
   externalLogs?: MapEventLogEntry[];
+  lastFleetReceivedAt?: number | null;
+  fleetAgeSec?: number | null;
+  telemetryHealth?: TelemetryHealth;
+  signalBars?: 0 | 1 | 2 | 3 | 4;
   includeSim?: boolean;
   onToggleIncludeSim?: (next: boolean) => void;
   onSubscribeBbox?: (bbox: BoundingBox) => void;

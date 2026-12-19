@@ -141,12 +141,18 @@ export interface DemoPhoneAlertResult {
 
 type SimAlertsListener = (frame: SimAlertsFrame) => void;
 
+export type TelemetryHealth = "live" | "stale" | "fallback" | "offline";
+
 export interface WebSocketContextValue {
   wssUrl: string;
   // Control room (role=control)
   controlStatus: MapConnectionStatus;
   controlError: string | null;
   fleet: FleetFrame | null;
+  lastFleetReceivedAt: number | null;
+  fleetAgeSec: number | null;
+  controlTelemetryHealth: TelemetryHealth;
+  controlSignalBars: 0 | 1 | 2 | 3 | 4;
   controlLogs: MapEventLogEntry[];
   includeSim: boolean;
   setIncludeSim: (next: boolean) => void;
@@ -155,6 +161,7 @@ export interface WebSocketContextValue {
   // Simulator (role=sim)
   simStatus: WsConnectionState;
   simError: string | null;
+  simSignalBars: 0 | 1 | 2 | 3 | 4;
   lastServerLatencyMs: number | null;
   simLogs: SimLogEntry[];
   sendSimTick: (tick: SimTickFrame) => boolean;
@@ -182,6 +189,10 @@ export function WebSocketProvider({
     useState<MapConnectionStatus>("CONNECTING");
   const [controlError, setControlError] = useState<string | null>(null);
   const [fleet, setFleet] = useState<FleetFrame | null>(null);
+  const [lastFleetReceivedAt, setLastFleetReceivedAt] = useState<number | null>(
+    null
+  );
+  const [nowMs, setNowMs] = useState<number>(0);
   const [controlLogs, setControlLogs] = useState<MapEventLogEntry[]>([]);
   const [includeSim, setIncludeSimState] = useState<boolean>(false);
 
@@ -319,6 +330,7 @@ export function WebSocketProvider({
 
       if (isFleetFrame(parsed)) {
         setFleet(parsed);
+        setLastFleetReceivedAt(Date.now());
         return;
       }
 
@@ -808,12 +820,61 @@ export function WebSocketProvider({
     });
   }, []);
 
+  useEffect(() => {
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 2000);
+    return () => clearInterval(id);
+  }, []);
+
+  const fleetAgeSec = useMemo<number | null>(
+    () =>
+      nowMs > 0 && lastFleetReceivedAt !== null
+        ? Math.max(0, Math.floor((nowMs - lastFleetReceivedAt) / 1000))
+        : null,
+    [lastFleetReceivedAt, nowMs]
+  );
+
+  const controlTelemetryHealth = useMemo<TelemetryHealth>(() => {
+    if (controlStatus === "OFFLINE" || controlStatus === "ERROR") {
+      return "offline";
+    }
+    if (controlStatus === "CONNECTING" || controlStatus === "RECONNECTING") {
+      return "fallback";
+    }
+    if (fleetAgeSec !== null && fleetAgeSec > 10) {
+      return "stale";
+    }
+    return "live";
+  }, [controlStatus, fleetAgeSec]);
+
+  const controlSignalBars = useMemo<0 | 1 | 2 | 3 | 4>(() => {
+    if (controlStatus === "OFFLINE" || controlStatus === "ERROR") return 0;
+    if (controlStatus === "CONNECTING" || controlStatus === "RECONNECTING") {
+      return 1;
+    }
+    if (fleetAgeSec !== null && fleetAgeSec > 10) return 2;
+    if (fleetAgeSec !== null && fleetAgeSec <= 4) return 4;
+    return 3;
+  }, [controlStatus, fleetAgeSec]);
+
+  const simSignalBars = useMemo<0 | 1 | 2 | 3 | 4>(() => {
+    if (simStatus === "OFFLINE" || simStatus === "ERROR") return 0;
+    if (simStatus === "CONNECTING" || simStatus === "RECONNECTING") return 1;
+    if (lastServerLatencyMs !== null && lastServerLatencyMs >= 250) return 2;
+    if (lastServerLatencyMs !== null && lastServerLatencyMs < 100) return 4;
+    return 3;
+  }, [lastServerLatencyMs, simStatus]);
+
   const value = useMemo<WebSocketContextValue>(
     () => ({
       wssUrl: SHARED_WSS_URL,
       controlStatus,
       controlError,
       fleet,
+      lastFleetReceivedAt,
+      fleetAgeSec,
+      controlTelemetryHealth,
+      controlSignalBars,
       controlLogs,
       includeSim,
       setIncludeSim,
@@ -821,6 +882,7 @@ export function WebSocketProvider({
       reconnectControl,
       simStatus,
       simError,
+      simSignalBars,
       lastServerLatencyMs,
       simLogs,
       sendSimTick,
@@ -835,9 +897,13 @@ export function WebSocketProvider({
       audioMuted,
       controlError,
       controlLogs,
+      controlSignalBars,
       controlStatus,
+      controlTelemetryHealth,
       fleet,
+      fleetAgeSec,
       includeSim,
+      lastFleetReceivedAt,
       lastServerLatencyMs,
       playClip,
       reconnectControl,
@@ -847,6 +913,7 @@ export function WebSocketProvider({
       setIncludeSim,
       simError,
       simLogs,
+      simSignalBars,
       simStatus,
       subscribeSimAlerts,
       updateBbox,

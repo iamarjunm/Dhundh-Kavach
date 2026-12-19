@@ -21,6 +21,7 @@ import {
   msToKmh,
 } from "@dhundh-kavach/shared";
 import { SettingsModal } from "../components/SettingsModal";
+import { SignalBars, getSignalBarColor } from "../components/SignalBars";
 import { usePreferences } from "../context/PreferencesContext";
 import type { TranslationStrings } from "../i18n/translations";
 import {
@@ -29,6 +30,7 @@ import {
 } from "../services/audioAlertService";
 import {
   type BackgroundLocationState,
+  type GpsSignalLevel,
   backgroundLocationService,
 } from "../services/backgroundLocationService";
 import type { ConnectionState } from "../services/wsClient";
@@ -88,6 +90,18 @@ function getConnectionStatus(
     return { label: t.status.error, color: theme.danger };
   }
   return { label: t.status.offline, color: theme.textMuted };
+}
+
+function getGpsQualityLabel(
+  level: GpsSignalLevel,
+  gpsStale: boolean,
+  t: TranslationStrings
+): string {
+  if (level === "strong") return t.driving.gpsStrong;
+  if (level === "good") return t.driving.gpsGood;
+  if (level === "fair") return t.driving.gpsFair;
+  if (level === "weak") return t.driving.gpsWeak;
+  return gpsStale ? t.driving.gpsReacquiring : t.driving.gpsSearching;
 }
 
 function getUrgencyIcon(urgency: AlertUrgency): IoniconName {
@@ -318,6 +332,11 @@ export function DriverHUD(): React.JSX.Element {
     setSettingsOpen(true);
   };
 
+  const handleRetryNow = () => {
+    triggerLightHaptic();
+    backgroundLocationService.reconnectNow();
+  };
+
   const handleAcknowledgeAlert = () => {
     triggerLightHaptic();
     audioAlertService.acknowledgeHazard(activeAlert?.hazardId);
@@ -351,6 +370,67 @@ export function DriverHUD(): React.JSX.Element {
       : "—";
   const visibilityM = serviceState.config.visibilityM;
   const fogModeActive = serviceState.config.fogMode === true;
+  const telemetryMode = serviceState.telemetryMode;
+  const hasLiveAccuracy = serviceState.hasGpsFix && !serviceState.gpsStale;
+  const gpsQualityLabel = getGpsQualityLabel(
+    serviceState.gpsSignalLevel,
+    serviceState.gpsStale,
+    t
+  );
+  const isReconnecting =
+    serviceState.connectionState === "CONNECTING" ||
+    serviceState.connectionState === "RECONNECTING";
+  const showFallbackBanner =
+    telemetryMode === "offline_fallback" ||
+    telemetryMode === "gps_fallback" ||
+    telemetryMode === "error";
+  const canRetryConnection = serviceState.lastCloseCode !== 4400;
+
+  const capsuleMeta =
+    telemetryMode === "live"
+      ? {
+          bg: theme.successBg,
+          border: theme.successBorder,
+          dot: theme.success,
+          text: theme.successText,
+          label: t.driving.backgroundProtectionActive,
+          pulse: true,
+        }
+      : telemetryMode === "gps_fallback"
+        ? {
+            bg: theme.warningBg,
+            border: theme.warningBorder,
+            dot: theme.warning,
+            text: theme.warningText,
+            label: t.driving.gpsFallbackCapsule,
+            pulse: false,
+          }
+        : telemetryMode === "offline_fallback"
+          ? isReconnecting
+            ? {
+                bg: theme.warningBg,
+                border: theme.warningBorder,
+                dot: theme.warning,
+                text: theme.warningText,
+                label: t.driving.reconnectingCapsule,
+                pulse: true,
+              }
+            : {
+                bg: theme.dangerBg,
+                border: theme.dangerBorder,
+                dot: theme.danger,
+                text: theme.dangerText,
+                label: t.driving.offlineCapsule,
+                pulse: false,
+              }
+          : {
+              bg: theme.dangerBg,
+              border: theme.dangerBorder,
+              dot: theme.danger,
+              text: theme.dangerText,
+              label: t.driving.errorCapsule,
+              pulse: false,
+            };
 
   const animatedCriticalBg = flashAnim.interpolate({
     inputRange: [0, 1],
@@ -699,18 +779,41 @@ export function DriverHUD(): React.JSX.Element {
             <View style={styles.drivingBody}>
               {/* Active Protection Capsule Row */}
               <View style={styles.capsulesRow}>
-                <View style={styles.protectionCapsule}>
-                  <Animated.View
+                <View
+                  style={[
+                    styles.protectionCapsule,
+                    {
+                      backgroundColor: capsuleMeta.bg,
+                      borderColor: capsuleMeta.border,
+                    },
+                  ]}
+                >
+                  {capsuleMeta.pulse ? (
+                    <Animated.View
+                      style={[
+                        styles.liveDot,
+                        {
+                          backgroundColor: capsuleMeta.dot,
+                          opacity: liveDotOpacity,
+                          transform: [{ scale: liveDotScale }],
+                        },
+                      ]}
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.liveDot,
+                        { backgroundColor: capsuleMeta.dot },
+                      ]}
+                    />
+                  )}
+                  <Text
                     style={[
-                      styles.liveDot,
-                      {
-                        opacity: liveDotOpacity,
-                        transform: [{ scale: liveDotScale }],
-                      },
+                      styles.protectionCapsuleText,
+                      { color: capsuleMeta.text },
                     ]}
-                  />
-                  <Text style={styles.protectionCapsuleText}>
-                    {t.driving.backgroundProtectionActive}
+                  >
+                    {capsuleMeta.label}
                   </Text>
                 </View>
 
@@ -727,6 +830,191 @@ export function DriverHUD(): React.JSX.Element {
                   </View>
                 )}
               </View>
+
+              {/* Telemetry Fallback Banner (hidden when telemetryMode === "live") */}
+              {showFallbackBanner &&
+                (telemetryMode === "gps_fallback" ? (
+                  <View
+                    style={[
+                      styles.fallbackBanner,
+                      styles.fallbackBannerWarning,
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.fallbackIconBadge,
+                        {
+                          backgroundColor: isDark
+                            ? "rgba(245, 158, 11, 0.16)"
+                            : "rgba(217, 119, 6, 0.12)",
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name="locate-outline"
+                        size={18}
+                        color={theme.warning}
+                      />
+                    </View>
+                    <View style={styles.fallbackBodyCol}>
+                      <View style={styles.fallbackHeaderRow}>
+                        <Text
+                          style={[
+                            styles.fallbackTitle,
+                            { color: theme.warningText },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {serviceState.gpsStale || !serviceState.hasGpsFix
+                            ? t.driving.gpsReacquiring
+                            : t.driving.gpsFallbackTitle}
+                        </Text>
+                        <SignalBars
+                          bars={serviceState.gpsSignalBars}
+                          size="sm"
+                          theme={theme}
+                          accessibilityLabel={gpsQualityLabel}
+                        />
+                      </View>
+                      <Text style={styles.fallbackDesc} numberOfLines={2}>
+                        {t.driving.gpsFallbackBody}
+                      </Text>
+                    </View>
+                  </View>
+                ) : (
+                  <View
+                    style={[
+                      styles.fallbackBanner,
+                      telemetryMode === "error" || !isReconnecting
+                        ? styles.fallbackBannerDanger
+                        : styles.fallbackBannerWarning,
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.fallbackIconBadge,
+                        {
+                          backgroundColor:
+                            telemetryMode === "error" || !isReconnecting
+                              ? isDark
+                                ? "rgba(239, 68, 68, 0.18)"
+                                : "rgba(220, 38, 38, 0.11)"
+                              : isDark
+                                ? "rgba(245, 158, 11, 0.16)"
+                                : "rgba(217, 119, 6, 0.12)",
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={
+                          telemetryMode === "error"
+                            ? "alert-circle-outline"
+                            : "cloud-offline-outline"
+                        }
+                        size={18}
+                        color={
+                          telemetryMode === "error" || !isReconnecting
+                            ? theme.danger
+                            : theme.warning
+                        }
+                      />
+                    </View>
+                    <View style={styles.fallbackBodyCol}>
+                      <View style={styles.fallbackHeaderRow}>
+                        <Text
+                          style={[
+                            styles.fallbackTitle,
+                            {
+                              color:
+                                telemetryMode === "error" || !isReconnecting
+                                  ? theme.dangerText
+                                  : theme.warningText,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {telemetryMode === "error"
+                            ? t.driving.protocolErrorTitle
+                            : t.driving.offlineFallbackTitle}
+                        </Text>
+                      </View>
+                      <Text style={styles.fallbackDesc} numberOfLines={2}>
+                        {telemetryMode === "error"
+                          ? (serviceState.connectionErrorMessage ??
+                            t.driving.offlineFallbackBody)
+                          : t.driving.offlineFallbackBody}
+                      </Text>
+                      {(serviceState.queuedHazardsCount > 0 ||
+                        canRetryConnection) && (
+                        <View style={styles.fallbackActionsRow}>
+                          {serviceState.queuedHazardsCount > 0 && (
+                            <View
+                              style={[
+                                styles.fallbackQueueChip,
+                                {
+                                  backgroundColor: isDark
+                                    ? "rgba(255, 255, 255, 0.08)"
+                                    : "rgba(15, 23, 42, 0.06)",
+                                },
+                              ]}
+                            >
+                              <Ionicons
+                                name="cloud-upload-outline"
+                                size={12}
+                                color={theme.textSecondary}
+                              />
+                              <Text style={styles.fallbackQueueText}>
+                                {serviceState.queuedHazardsCount}{" "}
+                                {t.driving.queuedHazards}
+                              </Text>
+                            </View>
+                          )}
+                          {canRetryConnection && (
+                            <Pressable
+                              onPress={handleRetryNow}
+                              style={({ pressed }) => [
+                                styles.fallbackRetryBtn,
+                                {
+                                  borderColor:
+                                    telemetryMode === "error" || !isReconnecting
+                                      ? theme.dangerBorder
+                                      : theme.warningBorder,
+                                  backgroundColor: theme.surface,
+                                },
+                                pressed && styles.pressed,
+                              ]}
+                              accessibilityRole="button"
+                            >
+                              <Ionicons
+                                name="refresh-outline"
+                                size={13}
+                                color={
+                                  telemetryMode === "error" || !isReconnecting
+                                    ? theme.dangerText
+                                    : theme.warningText
+                                }
+                              />
+                              <Text
+                                style={[
+                                  styles.fallbackRetryText,
+                                  {
+                                    color:
+                                      telemetryMode === "error" ||
+                                      !isReconnecting
+                                        ? theme.dangerText
+                                        : theme.warningText,
+                                  },
+                                ]}
+                              >
+                                {t.driving.retryNow}
+                              </Text>
+                            </Pressable>
+                          )}
+                        </View>
+                      )}
+                    </View>
+                  </View>
+                ))}
 
               {/* Monumental Speedometer Hero Card */}
               <View style={styles.speedCard}>
@@ -751,17 +1039,19 @@ export function DriverHUD(): React.JSX.Element {
               {/* 2-Column Metric Cards */}
               <View style={styles.metricsRow}>
                 <View style={styles.metricCard}>
-                  <View
-                    style={[
-                      styles.metricIconBadge,
-                      { backgroundColor: theme.accentBg },
-                    ]}
-                  >
-                    <Ionicons
-                      name="car-outline"
-                      size={19}
-                      color={theme.accent}
-                    />
+                  <View style={styles.metricHeaderRow}>
+                    <View
+                      style={[
+                        styles.metricIconBadge,
+                        { backgroundColor: theme.accentBg },
+                      ]}
+                    >
+                      <Ionicons
+                        name="car-outline"
+                        size={19}
+                        color={theme.accent}
+                      />
+                    </View>
                   </View>
                   <Text style={styles.metricLabel} numberOfLines={1}>
                     {t.driving.vehiclesAhead}
@@ -775,30 +1065,59 @@ export function DriverHUD(): React.JSX.Element {
                 </View>
 
                 <View style={styles.metricCard}>
-                  <View
-                    style={[
-                      styles.metricIconBadge,
-                      {
-                        backgroundColor:
+                  <View style={styles.metricHeaderRow}>
+                    <View
+                      style={[
+                        styles.metricIconBadge,
+                        {
+                          backgroundColor:
+                            visibilityM !== null
+                              ? theme.warningBg
+                              : theme.surfaceMuted,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={
+                          visibilityM !== null ? "eye-outline" : "radio-outline"
+                        }
+                        size={19}
+                        color={
                           visibilityM !== null
-                            ? theme.warningBg
-                            : theme.surfaceMuted,
-                      },
-                    ]}
-                  >
-                    <Ionicons
-                      name={
-                        visibilityM !== null ? "eye-outline" : "radio-outline"
-                      }
-                      size={19}
-                      color={
-                        visibilityM !== null
-                          ? theme.warning
-                          : serviceState.hasGpsFix
-                            ? theme.success
-                            : theme.textMuted
-                      }
-                    />
+                            ? theme.warning
+                            : hasLiveAccuracy
+                              ? getSignalBarColor(
+                                  serviceState.gpsSignalBars,
+                                  theme
+                                )
+                              : theme.textMuted
+                        }
+                      />
+                    </View>
+
+                    {visibilityM !== null ? (
+                      <View style={styles.signalInlinePill}>
+                        <SignalBars
+                          bars={serviceState.gpsSignalBars}
+                          size="sm"
+                          theme={theme}
+                          accessibilityLabel={gpsQualityLabel}
+                        />
+                        {hasLiveAccuracy && (
+                          <Text style={styles.signalInlineText}>
+                            ±{Math.round(serviceState.telemetry.acc)}
+                            {t.driving.metersUnit}
+                          </Text>
+                        )}
+                      </View>
+                    ) : (
+                      <SignalBars
+                        bars={serviceState.gpsSignalBars}
+                        size="md"
+                        theme={theme}
+                        accessibilityLabel={gpsQualityLabel}
+                      />
+                    )}
                   </View>
                   <Text style={styles.metricLabel} numberOfLines={1}>
                     {visibilityM !== null
@@ -808,14 +1127,12 @@ export function DriverHUD(): React.JSX.Element {
                   <Text style={styles.metricValue}>
                     {visibilityM !== null
                       ? `${Math.round(visibilityM)}${t.driving.metersUnit}`
-                      : serviceState.hasGpsFix
+                      : hasLiveAccuracy
                         ? `±${Math.round(serviceState.telemetry.acc)}${t.driving.metersUnit}`
                         : "—"}
                   </Text>
                   <Text style={styles.metricSub} numberOfLines={1}>
-                    {serviceState.hasGpsFix
-                      ? t.driving.liveGps
-                      : t.driving.acquiringFix}
+                    {gpsQualityLabel}
                   </Text>
                 </View>
               </View>
@@ -1345,6 +1662,90 @@ function createStyles(theme: AppTheme) {
       color: theme.warningText,
     },
 
+    /* Telemetry Fallback Banner */
+    fallbackBanner: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 11,
+      borderRadius: 18,
+      borderWidth: 1,
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+    },
+    fallbackBannerWarning: {
+      backgroundColor: theme.warningBg,
+      borderColor: theme.warningBorder,
+    },
+    fallbackBannerDanger: {
+      backgroundColor: theme.dangerBg,
+      borderColor: theme.dangerBorder,
+    },
+    fallbackIconBadge: {
+      width: 34,
+      height: 34,
+      borderRadius: 11,
+      alignItems: "center",
+      justifyContent: "center",
+      marginTop: 1,
+    },
+    fallbackBodyCol: {
+      flex: 1,
+      gap: 3,
+    },
+    fallbackHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+    },
+    fallbackTitle: {
+      flex: 1,
+      fontSize: 13,
+      fontWeight: "800",
+      letterSpacing: -0.1,
+    },
+    fallbackDesc: {
+      fontSize: 12,
+      lineHeight: 16.5,
+      fontWeight: "500",
+      color: theme.textSecondary,
+    },
+    fallbackActionsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: 8,
+      marginTop: 6,
+    },
+    fallbackQueueChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 999,
+    },
+    fallbackQueueText: {
+      fontSize: 11.5,
+      fontWeight: "700",
+      color: theme.textSecondary,
+      fontVariant: ["tabular-nums"],
+    },
+    fallbackRetryBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 11,
+      paddingVertical: 4,
+      borderRadius: 999,
+      borderWidth: 1,
+      minHeight: 28,
+    },
+    fallbackRetryText: {
+      fontSize: 11.5,
+      fontWeight: "700",
+    },
+
     /* Speedometer Hero Card */
     speedCard: {
       backgroundColor: theme.surface,
@@ -1420,13 +1821,36 @@ function createStyles(theme: AppTheme) {
       gap: 4,
       ...cardShadow,
     },
+    metricHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      marginBottom: 6,
+    },
     metricIconBadge: {
       width: 38,
       height: 38,
       borderRadius: 12,
       alignItems: "center",
       justifyContent: "center",
-      marginBottom: 6,
+    },
+    signalInlinePill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+      borderRadius: 999,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    signalInlineText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: theme.textSecondary,
+      fontVariant: ["tabular-nums"],
     },
     metricLabel: {
       fontSize: 12.5,

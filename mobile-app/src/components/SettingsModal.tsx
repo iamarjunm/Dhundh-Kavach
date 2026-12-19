@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { DriverLanguage } from "@dhundh-kavach/shared";
 import { usePreferences } from "../context/PreferencesContext";
 import type { UiLanguage } from "../i18n/translations";
+import { SignalBars } from "./SignalBars";
 import {
   type AudioAlertServiceState,
   audioAlertService,
@@ -437,6 +438,39 @@ export function SettingsModal({
                   />
                   <Text style={styles.footerText}>{connectionInfo.label}</Text>
                 </View>
+
+                <View style={styles.footerItem}>
+                  <SignalBars
+                    bars={serviceState.gpsSignalBars}
+                    size="sm"
+                    theme={theme}
+                    accessibilityLabel={t.settings.gpsSignal}
+                  />
+                  <Text style={styles.footerText}>
+                    {t.settings.gpsSignal}:{" "}
+                    <Text style={[styles.footerTextStrong, styles.tabularText]}>
+                      {serviceState.isDriving &&
+                      serviceState.hasGpsFix &&
+                      !serviceState.gpsStale
+                        ? `±${Math.round(serviceState.telemetry.acc)}${t.driving.metersUnit}`
+                        : t.settings.standby}
+                    </Text>
+                  </Text>
+                </View>
+
+                {serviceState.queuedHazardsCount > 0 && (
+                  <View style={styles.queuedChip}>
+                    <Ionicons
+                      name="cloud-upload-outline"
+                      size={12}
+                      color={theme.warningText}
+                    />
+                    <Text style={styles.queuedChipText}>
+                      {serviceState.queuedHazardsCount}{" "}
+                      {t.driving.queuedHazards}
+                    </Text>
+                  </View>
+                )}
               </View>
 
               <View style={styles.statusFooterRight}>
@@ -659,6 +693,28 @@ function createStyles(theme: AppTheme) {
     footerTextStrong: {
       color: theme.textPrimary,
       fontWeight: "700",
+    },
+    tabularText: {
+      fontVariant: ["tabular-nums"],
+    },
+    queuedChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      alignSelf: "flex-start",
+      gap: 4,
+      marginTop: 2,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
+      backgroundColor: theme.warningBg,
+      borderWidth: 1,
+      borderColor: theme.warningBorder,
+    },
+    queuedChipText: {
+      fontSize: 11,
+      fontWeight: "700",
+      color: theme.warningText,
+      fontVariant: ["tabular-nums"],
     },
     statusFooterRight: {
       alignItems: "flex-end",

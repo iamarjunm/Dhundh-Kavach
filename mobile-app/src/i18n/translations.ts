@@ -47,6 +47,23 @@ export interface TranslationStrings {
     acquiringFix: string;
     stopDriving: string;
     metersUnit: string;
+    gpsStrong: string;
+    gpsGood: string;
+    gpsFair: string;
+    gpsWeak: string;
+    gpsSearching: string;
+    gpsReacquiring: string;
+    offlineCapsule: string;
+    reconnectingCapsule: string;
+    gpsFallbackCapsule: string;
+    errorCapsule: string;
+    offlineFallbackTitle: string;
+    offlineFallbackBody: string;
+    gpsFallbackTitle: string;
+    gpsFallbackBody: string;
+    protocolErrorTitle: string;
+    queuedHazards: string;
+    retryNow: string;
   };
   hazards: {
     reportHazard: string;
@@ -85,6 +102,7 @@ export interface TranslationStrings {
     active: string;
     standby: string;
     protocolVersion: string;
+    gpsSignal: string;
     close: string;
   };
 }
@@ -150,6 +168,25 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       acquiringFix: "Acquiring fix",
       stopDriving: "Stop Driving",
       metersUnit: "m",
+      gpsStrong: "Strong",
+      gpsGood: "Good",
+      gpsFair: "Fair",
+      gpsWeak: "Weak · Paused",
+      gpsSearching: "Searching",
+      gpsReacquiring: "Re-acquiring GPS",
+      offlineCapsule: "Offline Fallback",
+      reconnectingCapsule: "Reconnecting Shield",
+      gpsFallbackCapsule: "Weak GPS · Local Mode",
+      errorCapsule: "Connection Error",
+      offlineFallbackTitle: "Connection Lost — Local Sensors Active",
+      offlineFallbackBody:
+        "V2V alerts paused until signal returns. Detected hazards will sync automatically.",
+      gpsFallbackTitle: "Weak GPS Signal — Pings Paused",
+      gpsFallbackBody:
+        "Waiting for a clearer satellite fix within safety accuracy limits.",
+      protocolErrorTitle: "Connection Blocked",
+      queuedHazards: "queued",
+      retryNow: "Retry",
     },
     hazards: {
       reportHazard: "Report Hazard",
@@ -188,6 +225,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       active: "Active",
       standby: "Standby",
       protocolVersion: "Protocol v1",
+      gpsSignal: "GPS Signal",
       close: "Close",
     },
   },
@@ -251,6 +289,25 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       acquiringFix: "लोकेशन मिल रही है",
       stopDriving: "ड्राइविंग बंद करें",
       metersUnit: "मी",
+      gpsStrong: "मज़बूत",
+      gpsGood: "अच्छा",
+      gpsFair: "सामान्य",
+      gpsWeak: "कमज़ोर · रुका हुआ",
+      gpsSearching: "खोज रहा है",
+      gpsReacquiring: "जीपीएस फिर खोजा जा रहा है",
+      offlineCapsule: "ऑफलाइन मोड",
+      reconnectingCapsule: "शील्ड पुनः जुड़ रहा है",
+      gpsFallbackCapsule: "कमज़ोर जीपीएस",
+      errorCapsule: "कनेक्शन त्रुटि",
+      offlineFallbackTitle: "नेटवर्क बंद — लोकल सेंसर सक्रिय",
+      offlineFallbackBody:
+        "सिग्नल आने तक V2V अलर्ट रुके हैं। खतरे अपने आप भेजे जाएंगे।",
+      gpsFallbackTitle: "कमज़ोर जीपीएस — पिंग रुके हैं",
+      gpsFallbackBody:
+        "सुरक्षित सटीकता सीमा के भीतर बेहतर सैटेलाइट सिग्नल की प्रतीक्षा है।",
+      protocolErrorTitle: "कनेक्शन अवरुद्ध",
+      queuedHazards: "कतार में",
+      retryNow: "पुनः प्रयास",
     },
     hazards: {
       reportHazard: "खतरे की सूचना दें",
@@ -289,6 +346,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       active: "सक्रिय",
       standby: "तैयार",
       protocolVersion: "प्रोटोकॉल v1",
+      gpsSignal: "जीपीएस सिग्नल",
       close: "बंद करें",
     },
   },

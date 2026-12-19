@@ -11,10 +11,9 @@ import {
   Sun,
   Volume2,
   VolumeX,
-  Wifi,
-  WifiOff,
 } from "lucide-react";
 import DemoPhoneAlertModal from "@/components/DemoPhoneAlertModal";
+import SignalStrengthBars from "@/components/SignalStrengthBars";
 import { LiveMapView } from "@/components/map";
 import {
   ComparisonView,
@@ -40,12 +39,17 @@ export default function DashboardShell() {
   const {
     controlStatus,
     fleet,
+    lastFleetReceivedAt,
+    fleetAgeSec,
+    controlTelemetryHealth,
+    controlSignalBars,
     controlLogs,
     includeSim,
     setIncludeSim,
     updateBbox,
     reconnectControl,
     simStatus,
+    simSignalBars,
     lastServerLatencyMs,
     simLogs,
     sendSimTick,
@@ -63,6 +67,8 @@ export default function DashboardShell() {
   const [demoModalOpen, setDemoModalOpen] = useState<boolean>(false);
 
   const activeStatus = activeTab === "map" ? controlStatus : simStatus;
+  const activeSignalBars =
+    activeTab === "map" ? controlSignalBars : simSignalBars;
   const activeReconnect =
     activeTab === "map" ? reconnectControl : reconnectSim;
   const roleLabel = activeTab === "map" ? "control" : "sim";
@@ -71,20 +77,27 @@ export default function DashboardShell() {
   const isConnected = activeStatus === "CONNECTED";
   const isReconnecting =
     activeStatus === "CONNECTING" || activeStatus === "RECONNECTING";
+  const isControlStale =
+    activeTab === "map" &&
+    controlStatus === "CONNECTED" &&
+    controlTelemetryHealth === "stale";
 
-  const statusLabel = isConnected
-    ? `Live · ${roleLabel}`
-    : isReconnecting
-      ? "Reconnecting"
-      : activeStatus === "ERROR"
-        ? "Error"
-        : "Offline";
+  const statusLabel = isControlStale
+    ? "Stale · control"
+    : isConnected
+      ? `Live · ${roleLabel}`
+      : isReconnecting
+        ? "Reconnecting"
+        : activeStatus === "ERROR"
+          ? "Error"
+          : "Offline";
 
-  const statusPillClass = isConnected
-    ? "border-emerald-200 bg-emerald-50/80 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
-    : isReconnecting
+  const statusPillClass =
+    isControlStale || isReconnecting
       ? "border-amber-200 bg-amber-50/80 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
-      : "border-rose-200 bg-rose-50/80 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300";
+      : isConnected
+        ? "border-emerald-200 bg-emerald-50/80 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
+        : "border-rose-200 bg-rose-50/80 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300";
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 transition-colors duration-200 dark:bg-[#080c14] dark:text-slate-100">
@@ -185,15 +198,11 @@ export default function DashboardShell() {
             <div
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-semibold ${statusPillClass}`}
             >
-              {isConnected || isReconnecting ? (
-                <Wifi
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    isReconnecting ? "animate-pulse" : ""
-                  }`}
-                />
-              ) : (
-                <WifiOff className="h-3.5 w-3.5 shrink-0" />
-              )}
+              <SignalStrengthBars
+                bars={activeSignalBars}
+                size="sm"
+                label={statusLabel}
+              />
               <span className="whitespace-nowrap">{statusLabel}</span>
               {(activeStatus === "OFFLINE" || activeStatus === "ERROR") && (
                 <button
@@ -227,6 +236,10 @@ export default function DashboardShell() {
             externalStatus={controlStatus}
             externalFleet={fleet}
             externalLogs={controlLogs}
+            lastFleetReceivedAt={lastFleetReceivedAt}
+            fleetAgeSec={fleetAgeSec}
+            telemetryHealth={controlTelemetryHealth}
+            signalBars={controlSignalBars}
             includeSim={includeSim}
             onToggleIncludeSim={setIncludeSim}
             onSubscribeBbox={updateBbox}

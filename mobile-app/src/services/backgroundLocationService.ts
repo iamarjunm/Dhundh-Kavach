@@ -34,6 +34,14 @@ const DRIVE_NOTIFICATION_CATEGORY = "DHUNDH_KAVACH_DRIVE_ACTIVE";
 const DRIVE_NOTIFICATION_CHANNEL = "dhundh_kavach_driving";
 const PERSISTENT_NOTIFICATION_ID = "dhundh-kavach-active-driving";
 
+export type GpsSignalLevel = "none" | "weak" | "fair" | "good" | "strong";
+export type TelemetryMode =
+  | "standby"
+  | "live"
+  | "gps_fallback"
+  | "offline_fallback"
+  | "error";
+
 const GRAVITY_MS2 = 9.80665;
 const GRAVITY_FILTER_ALPHA = 0.8;
 const ACCEL_UPDATE_INTERVAL_MS = 100;
@@ -41,6 +49,7 @@ const HAZARD_COOLDOWN_MS = 2_500;
 const HEADING_FREEZE_SPEED_MS = 2.8;
 const STAGE2_CONFIRM_DELAY_MS = 1_400;
 const STAGE2_GPS_SPEED_DROP_MS = 2.0; // ~7.2 km/h drop confirms hard braking
+const GPS_STALE_TIMEOUT_MS = 10_000;
 
 export interface LiveTelemetry {
   lat: number;
@@ -55,6 +64,13 @@ export interface LiveTelemetry {
 export interface BackgroundLocationState {
   isDriving: boolean;
   connectionState: ConnectionState;
+  telemetryMode: TelemetryMode;
+  gpsSignalLevel: GpsSignalLevel;
+  gpsSignalBars: 0 | 1 | 2 | 3 | 4;
+  gpsStale: boolean;
+  lastGpsFixAt: number | null;
+  lastPingSentAt: number | null;
+  droppedInaccuratePings: number;
   reconnectAttempt: number;
   lastCloseCode: number | null;
   connectionErrorMessage: string | null;
@@ -108,6 +124,50 @@ function normalizeHeading(rawHeading: number): number {
   return rounded >= 360 ? 0 : rounded;
 }
 
+export function computeGpsSignal(
+  hasGpsFix: boolean,
+  acc: number,
+  maxAccuracyM: number,
+  gpsStale: boolean
+): { level: GpsSignalLevel; bars: 0 | 1 | 2 | 3 | 4 } {
+  if (!hasGpsFix || gpsStale) {
+    return { level: "none", bars: 0 };
+  }
+  if (acc > maxAccuracyM) {
+    return { level: "weak", bars: 1 };
+  }
+  if (acc <= 10) {
+    return { level: "strong", bars: 4 };
+  }
+  if (acc <= 25) {
+    return { level: "good", bars: 3 };
+  }
+  return { level: "fair", bars: 2 };
+}
+
+export function computeTelemetryMode(params: {
+  isDriving: boolean;
+  connectionState: ConnectionState;
+  hasGpsFix: boolean;
+  gpsStale: boolean;
+  acc: number;
+  maxAccuracyM: number;
+}): TelemetryMode {
+  if (!params.isDriving) {
+    return "standby";
+  }
+  if (params.connectionState === "ERROR") {
+    return "error";
+  }
+  if (params.connectionState !== "CONNECTED") {
+    return "offline_fallback";
+  }
+  if (!params.hasGpsFix || params.gpsStale || params.acc > params.maxAccuracyM) {
+    return "gps_fallback";
+  }
+  return "live";
+}
+
 export class BackgroundLocationService {
   private readonly wsClient: DhundhWsClient;
   private readonly listeners = new Set<BackgroundServiceListener>();
@@ -125,6 +185,8 @@ export class BackgroundLocationService {
   private lastPingPosition: { lat: number; lon: number } | null = null;
   private lastGoodHeading: number | null = null;
   private lastHazardEmittedAt = 0;
+  private lastGpsFixAt: number | null = null;
+  private lastNotificationOfflineState: boolean | null = null;
 
   // Low-pass gravity filter state (in m/s^2)
   private gravityEstimate: { x: number; y: number; z: number } | null = null;
@@ -139,6 +201,13 @@ export class BackgroundLocationService {
     this.state = {
       isDriving: false,
       connectionState: "OFFLINE",
+      telemetryMode: "standby",
+      gpsSignalLevel: "none",
+      gpsSignalBars: 0,
+      gpsStale: false,
+      lastGpsFixAt: null,
+      lastPingSentAt: null,
+      droppedInaccuratePings: 0,
       reconnectAttempt: 0,
       lastCloseCode: null,
       connectionErrorMessage: null,
@@ -165,6 +234,14 @@ export class BackgroundLocationService {
         sid: this.wsClient.getSid(),
         seq: this.wsClient.getPingSeq(),
       });
+
+      if (this.state.isDriving) {
+        const isOffline = connectionState !== "CONNECTED";
+        if (isOffline !== this.lastNotificationOfflineState) {
+          this.lastNotificationOfflineState = isOffline;
+          void this.updatePersistentNotificationBody(isOffline);
+        }
+      }
     });
 
     this.wsClient.onConnected(() => {
@@ -277,6 +354,8 @@ export class BackgroundLocationService {
     this.lastPingPosition = null;
     this.lastGoodHeading = null;
     this.lastHazardEmittedAt = 0;
+    this.lastGpsFixAt = null;
+    this.lastNotificationOfflineState = null;
     this.resetAccelerometerState();
 
     this.updateState({
@@ -285,6 +364,10 @@ export class BackgroundLocationService {
       seq: 0,
       lastHeartbeatTime: "Handshaking...",
       hasGpsFix: false,
+      gpsStale: false,
+      lastGpsFixAt: null,
+      lastPingSentAt: null,
+      droppedInaccuratePings: 0,
       vehiclesAhead: 0,
       hazards: [],
       lastError: null,
@@ -311,11 +394,17 @@ export class BackgroundLocationService {
     this.lastPingSentAt = 0;
     this.lastPingPosition = null;
     this.lastGoodHeading = null;
+    this.lastGpsFixAt = null;
+    this.lastNotificationOfflineState = null;
     this.resetAccelerometerState();
 
     this.updateState({
       isDriving: false,
       hasGpsFix: false,
+      gpsStale: false,
+      lastGpsFixAt: null,
+      lastPingSentAt: null,
+      droppedInaccuratePings: 0,
       seq: 0,
       vehiclesAhead: 0,
       hazards: [],
@@ -402,13 +491,21 @@ export class BackgroundLocationService {
       acc,
     };
 
+    const fixTime = Date.now();
+    this.lastGpsFixAt = fixTime;
+
     this.updateState({
       telemetry: updatedTelemetry,
       hasGpsFix: true,
+      gpsStale: false,
+      lastGpsFixAt: fixTime,
     });
 
     const config = this.wsClient.getConfig();
     if (acc > config.maxAccuracyM) {
+      this.updateState({
+        droppedInaccuratePings: this.state.droppedInaccuratePings + 1,
+      });
       return;
     }
 
@@ -521,6 +618,38 @@ export class BackgroundLocationService {
         content: {
           title: "Dhundh Kavach Active — Monitoring Road Ahead",
           body: "Monitoring road hazards & listening for V2V alerts.",
+          sticky: true,
+          autoDismiss: false,
+          categoryIdentifier: DRIVE_NOTIFICATION_CATEGORY,
+          data: { action: STOP_DRIVING_ACTION },
+        },
+        trigger:
+          Platform.OS === "android"
+            ? { channelId: DRIVE_NOTIFICATION_CHANNEL }
+            : null,
+      });
+    } catch {
+      // Ignore notification errors in headless/simulator environments
+    }
+  }
+
+  private async updatePersistentNotificationBody(
+    isOffline: boolean
+  ): Promise<void> {
+    if (Platform.OS === "web") {
+      return;
+    }
+
+    try {
+      await Notifications.scheduleNotificationAsync({
+        identifier: PERSISTENT_NOTIFICATION_ID,
+        content: {
+          title: isOffline
+            ? "Dhundh Kavach — Offline Fallback Active"
+            : "Dhundh Kavach Active — Monitoring Road Ahead",
+          body: isOffline
+            ? "Offline fallback — local sensors active, reconnecting..."
+            : "Monitoring road hazards & listening for V2V alerts.",
           sticky: true,
           autoDismiss: false,
           categoryIdentifier: DRIVE_NOTIFICATION_CATEGORY,
@@ -746,12 +875,26 @@ export class BackgroundLocationService {
     this.activePingIntervalMs = intervalMs;
 
     this.fallbackInterval = setInterval(() => {
-      if (!this.state.isDriving || !this.state.hasGpsFix) {
+      if (!this.state.isDriving) {
+        return;
+      }
+
+      const now = Date.now();
+      if (
+        this.lastGpsFixAt !== null &&
+        now - this.lastGpsFixAt > GPS_STALE_TIMEOUT_MS
+      ) {
+        if (!this.state.gpsStale) {
+          this.updateState({ gpsStale: true });
+        }
+        return;
+      }
+
+      if (!this.state.hasGpsFix) {
         return;
       }
 
       const config = this.wsClient.getConfig();
-      const now = Date.now();
       if (now - this.lastPingSentAt < config.pingIntervalMs - 100) {
         return;
       }
@@ -768,7 +911,7 @@ export class BackgroundLocationService {
   }
 
   private emitPing(snapshot: LiveTelemetry): void {
-    if (!this.state.hasGpsFix) {
+    if (!this.state.hasGpsFix || this.state.gpsStale) {
       return;
     }
 
@@ -793,6 +936,7 @@ export class BackgroundLocationService {
         seq: this.wsClient.getPingSeq(),
         queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
         lastHeartbeatTime: new Date(now).toLocaleTimeString(),
+        lastPingSentAt: now,
       });
     }
   }
@@ -906,9 +1050,29 @@ export class BackgroundLocationService {
   }
 
   private updateState(patch: Partial<BackgroundLocationState>): void {
-    this.state = {
+    const nextState: BackgroundLocationState = {
       ...this.state,
       ...patch,
+    };
+    const gpsSignal = computeGpsSignal(
+      nextState.hasGpsFix,
+      nextState.telemetry.acc,
+      nextState.config.maxAccuracyM,
+      nextState.gpsStale
+    );
+    const telemetryMode = computeTelemetryMode({
+      isDriving: nextState.isDriving,
+      connectionState: nextState.connectionState,
+      hasGpsFix: nextState.hasGpsFix,
+      gpsStale: nextState.gpsStale,
+      acc: nextState.telemetry.acc,
+      maxAccuracyM: nextState.config.maxAccuracyM,
+    });
+    this.state = {
+      ...nextState,
+      gpsSignalLevel: gpsSignal.level,
+      gpsSignalBars: gpsSignal.bars,
+      telemetryMode,
     };
     const snapshot = this.getState();
     for (const listener of this.listeners) {

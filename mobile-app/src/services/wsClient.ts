@@ -57,6 +57,7 @@ export interface WsClientOptions {
 }
 
 const DRIVER_SID_STORAGE_KEY = "dk_driver_sid_v1";
+const LAST_CONFIG_STORAGE_KEY = "dk_last_config_v1";
 const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_OFFLINE_HAZARD_QUEUE = 10;
@@ -87,6 +88,7 @@ export class DhundhWsClient {
   private lastNoPositionResendAt = 0;
 
   private config: ServerConfig = { ...DEFAULT_SERVER_CONFIG };
+  private receivedLiveConfig = false;
   private readonly seenAlertIds = new Set<string>();
   private readonly hazardQueue: HazardFrame[] = [];
   private lastPingPayload: PingFrame | null = null;
@@ -413,6 +415,70 @@ export class DhundhWsClient {
     }
   }
 
+  private persistConfig(): void {
+    AsyncStorage.setItem(
+      LAST_CONFIG_STORAGE_KEY,
+      JSON.stringify(this.config)
+    ).catch(() => {});
+  }
+
+  private async hydrateLastConfig(): Promise<void> {
+    try {
+      const raw = await AsyncStorage.getItem(LAST_CONFIG_STORAGE_KEY);
+      if (!raw || this.receivedLiveConfig) {
+        return;
+      }
+
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return;
+      }
+
+      const candidate = parsed as Record<string, unknown>;
+      const isFiniteNumber = (value: unknown): value is number =>
+        typeof value === "number" && Number.isFinite(value);
+
+      if (
+        !isFiniteNumber(candidate.pingIntervalMs) ||
+        !isFiniteNumber(candidate.pingDistanceM) ||
+        !isFiniteNumber(candidate.maxAccuracyM) ||
+        !isFiniteNumber(candidate.brakeThresholdMs2) ||
+        !isFiniteNumber(candidate.brakeMinDurationMs) ||
+        !isFiniteNumber(candidate.crashThresholdMs2) ||
+        !isFiniteNumber(candidate.alertRadiusM) ||
+        this.receivedLiveConfig
+      ) {
+        return;
+      }
+
+      this.config = {
+        ...this.config,
+        pingIntervalMs: candidate.pingIntervalMs,
+        pingDistanceM: candidate.pingDistanceM,
+        maxAccuracyM: candidate.maxAccuracyM,
+        brakeThresholdMs2: candidate.brakeThresholdMs2,
+        brakeMinDurationMs: candidate.brakeMinDurationMs,
+        crashThresholdMs2: candidate.crashThresholdMs2,
+        alertRadiusM: candidate.alertRadiusM,
+        ...(isFiniteNumber(candidate.stoppedSeconds)
+          ? { stoppedSeconds: candidate.stoppedSeconds }
+          : {}),
+        ...(isFiniteNumber(candidate.headingToleranceDeg)
+          ? { headingToleranceDeg: candidate.headingToleranceDeg }
+          : {}),
+        ...(typeof candidate.voiceSet === "string"
+          ? { voiceSet: candidate.voiceSet }
+          : {}),
+        // Never restore stale weather flags before live server confirmation.
+        fogMode: false,
+        visibilityM: null,
+      };
+      this.notifyConfigListeners();
+    } catch {
+      // Ignore missing or corrupt cached config.
+    }
+  }
+
   private async hydrateSid(): Promise<void> {
     if (this.sidHydrated) {
       return;
@@ -423,14 +489,18 @@ export class DhundhWsClient {
 
     this.sidHydrationPromise = (async () => {
       try {
-        const stored = await AsyncStorage.getItem(DRIVER_SID_STORAGE_KEY);
-        if (stored && UUID_V4_PATTERN.test(stored)) {
-          this.sid = stored;
-        } else {
-          await AsyncStorage.setItem(DRIVER_SID_STORAGE_KEY, this.sid);
-        }
-      } catch {
-        // Fallback to in-memory generated UUID v4 when AsyncStorage is unavailable.
+        const sidTask = (async () => {
+          const stored = await AsyncStorage.getItem(DRIVER_SID_STORAGE_KEY);
+          if (stored && UUID_V4_PATTERN.test(stored)) {
+            this.sid = stored;
+          } else {
+            await AsyncStorage.setItem(DRIVER_SID_STORAGE_KEY, this.sid);
+          }
+        })().catch(() => {
+          // Fallback to in-memory generated UUID v4 when AsyncStorage is unavailable.
+        });
+
+        await Promise.all([sidTask, this.hydrateLastConfig()]);
       } finally {
         this.sidHydrated = true;
         this.sidHydrationPromise = null;
@@ -558,6 +628,8 @@ export class DhundhWsClient {
       this.clearReconnectTimer();
 
       this.config = { ...parsed.config };
+      this.receivedLiveConfig = true;
+      this.persistConfig();
       this.notifyConfigListeners();
       this.setState("CONNECTED");
 
@@ -619,6 +691,8 @@ export class DhundhWsClient {
       ...this.config,
       ...frame.config,
     };
+    this.receivedLiveConfig = true;
+    this.persistConfig();
     this.notifyConfigListeners();
   }
 

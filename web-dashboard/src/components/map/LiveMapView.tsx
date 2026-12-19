@@ -31,6 +31,7 @@ import {
   msToKmh,
 } from "@dhundh-kavach/shared";
 import { useWebTheme } from "@/context/ThemeContext";
+import SignalStrengthBars from "@/components/SignalStrengthBars";
 import {
   CONTROL_HEARTBEAT_INTERVAL_MS,
   CONTROL_SUBSCRIBE_INTERVAL_MS,
@@ -54,6 +55,7 @@ import type {
   LiveMapViewProps,
   MapConnectionStatus,
   MapEventLogEntry,
+  TelemetryHealth,
 } from "./types";
 
 const MAX_EVENT_LOGS = 60;
@@ -715,6 +717,10 @@ export function LiveMapView({
   externalStatus,
   externalFleet,
   externalLogs,
+  lastFleetReceivedAt: lastFleetReceivedAtProp,
+  fleetAgeSec: fleetAgeSecProp,
+  telemetryHealth: telemetryHealthProp,
+  signalBars: signalBarsProp,
   includeSim: includeSimProp,
   onToggleIncludeSim,
   onSubscribeBbox,
@@ -733,6 +739,8 @@ export function LiveMapView({
   const [localStatus, setLocalStatus] =
     useState<MapConnectionStatus>("OFFLINE");
   const [localFleet, setLocalFleet] = useState<FleetFrame | null>(null);
+  const [localLastFleetAt, setLocalLastFleetAt] = useState<number | null>(null);
+  const [localTickMs, setLocalTickMs] = useState<number>(0);
   const [localLogs, setLocalLogs] = useState<MapEventLogEntry[]>([]);
   const [localIncludeSim, setLocalIncludeSim] = useState<boolean>(false);
 
@@ -753,6 +761,50 @@ export function LiveMapView({
     : localLogs;
   const activeIncludeSim: boolean =
     includeSimProp !== undefined ? includeSimProp : localIncludeSim;
+
+  useEffect(() => {
+    if (isExternallyManaged) return;
+    setLocalTickMs(Date.now());
+    const id = window.setInterval(() => setLocalTickMs(Date.now()), 2_000);
+    return () => window.clearInterval(id);
+  }, [isExternallyManaged]);
+
+  const effectiveLastFleetAt = isExternallyManaged
+    ? (lastFleetReceivedAtProp ?? null)
+    : localLastFleetAt;
+
+  const effectiveFleetAgeSec = useMemo<number | null>(() => {
+    if (fleetAgeSecProp !== undefined) return fleetAgeSecProp;
+    if (localTickMs > 0 && effectiveLastFleetAt !== null) {
+      return Math.max(0, Math.floor((localTickMs - effectiveLastFleetAt) / 1000));
+    }
+    return null;
+  }, [effectiveLastFleetAt, fleetAgeSecProp, localTickMs]);
+
+  const effectiveTelemetryHealth = useMemo<TelemetryHealth>(() => {
+    if (telemetryHealthProp !== undefined) return telemetryHealthProp;
+    if (activeStatus === "OFFLINE" || activeStatus === "ERROR") {
+      return "offline";
+    }
+    if (activeStatus === "CONNECTING" || activeStatus === "RECONNECTING") {
+      return "fallback";
+    }
+    if (effectiveFleetAgeSec !== null && effectiveFleetAgeSec > 10) {
+      return "stale";
+    }
+    return "live";
+  }, [activeStatus, effectiveFleetAgeSec, telemetryHealthProp]);
+
+  const effectiveSignalBars = useMemo<0 | 1 | 2 | 3 | 4>(() => {
+    if (signalBarsProp !== undefined) return signalBarsProp;
+    if (activeStatus === "OFFLINE" || activeStatus === "ERROR") return 0;
+    if (activeStatus === "CONNECTING" || activeStatus === "RECONNECTING") {
+      return 1;
+    }
+    if (effectiveFleetAgeSec !== null && effectiveFleetAgeSec > 10) return 2;
+    if (effectiveFleetAgeSec !== null && effectiveFleetAgeSec <= 4) return 4;
+    return 3;
+  }, [activeStatus, effectiveFleetAgeSec, signalBarsProp]);
 
   const vehicles = useMemo(
     () => activeFleet?.vehicles ?? [],
@@ -964,6 +1016,7 @@ export function LiveMapView({
 
       if (isFleetFrame(parsed)) {
         setLocalFleet(parsed);
+        setLocalLastFleetAt(Date.now());
         return;
       }
 
@@ -1205,6 +1258,12 @@ export function LiveMapView({
       new maplibregl.NavigationControl({ showCompass: false }),
       "bottom-right"
     );
+    const bottomRightCtrl = container.querySelector(
+      ".maplibregl-ctrl-bottom-right"
+    ) as HTMLElement | null;
+    if (bottomRightCtrl) {
+      bottomRightCtrl.style.bottom = "38px";
+    }
 
     const mountLayers = () => {
       try {
@@ -1408,6 +1467,46 @@ export function LiveMapView({
   }, [hazards, selectedHazardId]);
 
   const statusPill = getStatusPillDisplay(activeStatus);
+  const showCachedSnapshot =
+    (effectiveTelemetryHealth === "fallback" ||
+      effectiveTelemetryHealth === "offline") &&
+    vehicles.length > 0;
+
+  const telemetryPill = (() => {
+    switch (effectiveTelemetryHealth) {
+      case "live":
+        return {
+          label:
+            effectiveFleetAgeSec !== null
+              ? `Telemetry Live · ${effectiveFleetAgeSec}s ago`
+              : "Telemetry Live",
+          pillClass:
+            "border-emerald-200/90 bg-white/95 text-emerald-700 dark:border-emerald-500/35 dark:bg-[#101622]/90 dark:text-emerald-300",
+        };
+      case "stale":
+        return {
+          label:
+            effectiveFleetAgeSec !== null
+              ? `Stale Feed · ${effectiveFleetAgeSec}s ago`
+              : "Stale Feed",
+          pillClass:
+            "border-amber-200/90 bg-amber-50/95 text-amber-800 dark:border-amber-500/40 dark:bg-[#1a160c]/90 dark:text-amber-300",
+        };
+      case "fallback":
+        return {
+          label: "Fallback · Reconnecting",
+          pillClass:
+            "border-amber-200/90 bg-amber-50/95 text-amber-800 dark:border-amber-500/40 dark:bg-[#1a160c]/90 dark:text-amber-300",
+        };
+      case "offline":
+      default:
+        return {
+          label: "Telemetry Offline",
+          pillClass:
+            "border-rose-200/90 bg-rose-50/95 text-rose-700 dark:border-rose-500/40 dark:bg-[#1f1015]/90 dark:text-rose-300",
+        };
+    }
+  })();
 
   return (
     <section
@@ -1658,6 +1757,21 @@ export function LiveMapView({
           </div>
         )}
 
+        {/* Cached Telemetry Snapshot Notice (only during fallback/offline with cached vehicles) */}
+        {showCachedSnapshot && (
+          <div
+            className={`pointer-events-none absolute left-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-amber-200/90 bg-amber-50/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-xs backdrop-blur-sm dark:border-amber-500/35 dark:bg-[#1a160c]/90 dark:text-amber-200 ${
+              isExternallyManaged ? "top-3" : "top-14"
+            }`}
+          >
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400"
+              aria-hidden="true"
+            />
+            <span>Showing cached telemetry snapshot</span>
+          </div>
+        )}
+
         {/* Top-Right Slim Floating Map Controls */}
         <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-sm dark:border-slate-700/80 dark:bg-[#101622]/90">
           <button
@@ -1703,6 +1817,29 @@ export function LiveMapView({
               ? "Amazon Location"
               : "Corridor Vector Map"}
           </span>
+        </div>
+
+        {/* Bottom-Right Telemetry Signal Pill */}
+        <div
+          className={`absolute bottom-3 right-3 z-10 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-xs backdrop-blur-sm transition-colors ${telemetryPill.pillClass}`}
+        >
+          <SignalStrengthBars
+            bars={effectiveSignalBars}
+            size="sm"
+            label={telemetryPill.label}
+          />
+          <span className="whitespace-nowrap tabular-nums">
+            {telemetryPill.label}
+          </span>
+          {effectiveTelemetryHealth === "offline" && (
+            <button
+              type="button"
+              onClick={handleManualReconnect}
+              className="ml-0.5 cursor-pointer rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
+            >
+              Retry
+            </button>
+          )}
         </div>
 
         {/* Floating Hazard Inspector Popover */}
