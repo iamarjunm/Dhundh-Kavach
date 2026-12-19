@@ -8,7 +8,10 @@ let api = null;
 function client(event) {
   if (api) return api;
   const ep = process.env.WS_ENDPOINT ||
-    `https://${event.requestContext.domainName}/${event.requestContext.stage}`;
+    (event?.requestContext?.domainName
+      ? `https://${event.requestContext.domainName}/${event.requestContext.stage}`
+      : null);
+  if (!ep) throw new Error('no websocket endpoint configured');
   api = new ApiGatewayManagementApiClient({ endpoint: ep });
   return api;
 }

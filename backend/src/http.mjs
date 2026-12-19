@@ -29,6 +29,15 @@ export async function httpHandler(event) {
     });
   }
 
+  if (path.includes('/map/')) {
+    const { handleMap } = await import('./map.mjs');
+    try { return await handleMap(path, event); }
+    catch (e) {
+      console.error('map proxy', path, e.message);
+      return json(502, { error: 'map unavailable', detail: e.message });
+    }
+  }
+
   if (path.endsWith('/fog')) {
     // Current visibility per active cell, for the control room's fog layer.
     const cells = await store.activeCells(CONFIG.fogPollCells);

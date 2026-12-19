@@ -263,6 +263,7 @@ Resources:
           REDIS_HOST: !GetAtt Redis.RedisEndpoint.Address
           REDIS_PORT: !GetAtt Redis.RedisEndpoint.Port
           WS_ENDPOINT: !Sub https://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
+          MAP_NAME: dhundh-kavach-map
           NODE_OPTIONS: --enable-source-maps
       Policies:
         - DynamoDBCrudPolicy: { TableName: !Ref Table }
@@ -271,6 +272,18 @@ Resources:
               Action: ['execute-api:ManageConnections']
               Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WsApi}/*
         - VPCAccessPolicy: {}
+        # The $connect route cannot push to a socket that does not exist yet,
+        # so the function asks itself, asynchronously, to greet the connection.
+        # Map tiles are fetched with the function's own role and proxied, so no
+        # credential ever reaches the browser. Read-only, one map.
+        - Statement:
+            - Effect: Allow
+              Action: ['geo:GetMapTile','geo:GetMapStyleDescriptor','geo:GetMapSprites','geo:GetMapGlyphs']
+              Resource: !Sub arn:aws:geo:${AWS::Region}:${AWS::AccountId}:map/dhundh-kavach-map
+        - Statement:
+            - Effect: Allow
+              Action: ['lambda:InvokeFunction']
+              Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:dhundh-kavach-ws
       Events:
         # Real visibility for every cell carrying traffic. Open-Meteo is free
         # and needs no API key, so there is no secret to manage. Ten minutes
@@ -289,6 +302,18 @@ Resources:
         Fog:
           Type: HttpApi
           Properties: { Path: /fog, Method: GET }
+        MapStyle:
+          Type: HttpApi
+          Properties: { Path: /map/style, Method: GET }
+        MapTiles:
+          Type: HttpApi
+          Properties: { Path: "/map/tiles/{z}/{x}/{y}", Method: GET }
+        MapSprites:
+          Type: HttpApi
+          Properties: { Path: "/map/sprites/{file+}", Method: GET }
+        MapGlyphs:
+          Type: HttpApi
+          Properties: { Path: "/map/glyphs/{fontstack}/{range}", Method: GET }
 
   # Log retention is applied to the group Lambda creates implicitly, so it
   # cannot be declared here without a resource-exists conflict:

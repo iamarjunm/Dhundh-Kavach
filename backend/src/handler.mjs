@@ -38,6 +38,7 @@ export async function handler(event) {
   // never pays a cold start, which is worth more than any network tuning.
   if (event?.source === 'aws.events' || event?.job) {
     if (event.job === 'fog') return runFogSweep(event);
+    if (event.job === 'welcome') return sendWelcome(event);
     // Warm the container: open the Redis connection, and hold briefly so the
     // sibling warm calls cannot all be served by this same container. Without
     // the hold, five invocations reuse one container and the other four stay
@@ -91,10 +92,44 @@ async function onConnect(event, connId) {
     await Promise.allSettled([store.removePosition(stale), ddb.deleteConnection(stale)]);
   }
 
-  // The `connected` frame is NOT sent here. API Gateway will not accept a
-  // PostToConnection until $connect has returned 200, so the client sends
-  // {"type":"hello"} on open and we answer that. One extra round trip at
-  // connect time only; nothing on the warning path.
+  // API Gateway will not accept a PostToConnection until $connect has returned
+  // 200, so the handshake is finished by a second, asynchronous invocation.
+  // The contract says the server sends `connected` unprompted, and it should:
+  // a client that waits for it, as the contract tells it to, would otherwise
+  // wait for ever. The `hello` route still works for anything that asks.
+  await scheduleWelcome(connId, { sid, role, lang: useLang });
+  return ok();
+}
+
+/** Ask ourselves, out of band, to greet a connection that is now established. */
+async function scheduleWelcome(connId, meta) {
+  try {
+    // Provided by the Node runtime, so it is not bundled: shipping it would
+    // take the package from 1.4 MB to 18 MB for one call.
+    const { LambdaClient, InvokeCommand } = await import('@aws-sdk/client-lambda');
+    const lambda = new LambdaClient({});
+    await lambda.send(new InvokeCommand({
+      FunctionName: process.env.AWS_LAMBDA_FUNCTION_NAME,
+      InvocationType: 'Event',
+      Payload: Buffer.from(JSON.stringify({ job: 'welcome', connId, ...meta }))
+    }));
+  } catch (e) {
+    // Not fatal: a client that sends `hello` still gets its handshake.
+    console.error('welcome invoke failed', e.message);
+  }
+}
+
+async function sendWelcome(event) {
+  const conn = await store.getConnection(event.connId);
+  if (!conn) return ok();
+  await send(event, event.connId, {
+    type: 'connected',
+    sid: conn.sid,
+    serverTime: Date.now(),
+    lang: conn.lang,
+    languages: SUPPORTED.map(k => ({ code: k, name: LANGUAGES[k].name })),
+    config: clientConfig(CONFIG.fogMode)
+  });
   return ok();
 }
 

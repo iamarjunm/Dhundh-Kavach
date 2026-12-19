@@ -121,11 +121,13 @@ async function boot() {
 
   map = new maplibregl.Map({
     container: 'map',
-    style: 'https://tiles.openfreemap.org/styles/positron',
+    // Amazon Location Service, proxied by our own API so no credential
+    // reaches the browser.
+    style: 'https://u13a972thb.execute-api.ap-southeast-2.amazonaws.com/map/style',
     center: [mid[1], mid[0]], zoom: 13.4, pitch: 52, bearing: -18, attributionControl: false
   });
   map.addControl(new maplibregl.AttributionControl({
-    customAttribution: '© OpenStreetMap contributors · tiles OpenFreeMap'
+    customAttribution: '© OpenStreetMap contributors · Amazon Location Service'
   }), 'bottom-right');
 
   await new Promise(r => map.on('load', r));
