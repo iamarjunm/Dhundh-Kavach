@@ -4,6 +4,12 @@
     "slug": "dhundh-kavach",
     "version": "0.1.0",
     "orientation": "portrait",
+    "icon": "./assets/logo.png",
+    "splash": {
+      "image": "./assets/logo.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B1220"
+    },
     "userInterfaceStyle": "dark",
     "newArchEnabled": true,
     "ios": {
@@ -19,7 +25,8 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#050811"
+        "foregroundImage": "./assets/logo.png",
+        "backgroundColor": "#0B1220"
       },
       "permissions": [
         "ACCESS_COARSE_LOCATION",

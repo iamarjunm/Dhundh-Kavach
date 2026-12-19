@@ -5,6 +5,7 @@ export const metadata: Metadata = {
   title: "Dhundh Kavach — Fog Control Room",
   description:
     "Real-time V2V fog hazard monitoring and simulation dashboard for Dhundh Kavach.",
+  icons: { icon: "/logo.png", apple: "/logo.png" },
 };
 
 export default function RootLayout({

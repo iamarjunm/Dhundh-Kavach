@@ -4,9 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertOctagon,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   CloudFog,
+  Pause,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -34,15 +36,18 @@ import {
   unlockBrowserAudio,
 } from "./audioPlayer";
 import {
+  CAR1_ANCHOR_PCT,
   CORRIDOR_HEADING_DEG,
   DEFAULT_CONVOY_VEHICLES,
   DEFAULT_VISIBILITY_M,
-  HIGHWAY_TRACK_LENGTH_M,
   MAX_VISIBILITY_M,
+  MIN_SAME_LANE_GAP_M,
+  MIN_TRAILING_STAGGER_M,
   MIN_VISIBILITY_M,
   positionMToLatLon,
   SIM_RUN_ID_CONVOY,
   SIM_TICK_INTERVAL_MS,
+  SIM_VIEWPORT_SPAN_M,
   WSS_URL,
 } from "./config";
 import styles from "./Simulator.module.css";
@@ -55,7 +60,13 @@ import type {
 } from "./types";
 
 const WAVE_HOP_DELAY_MS = 180;
+const STAGE2_CONFIRM_DELAY_MS = 1400;
 const CAR1_EMERGENCY_TARGET_MS = kmhToMs(10);
+const ATOMIC_SHIFT_TRIGGER_M = 3200;
+const ATOMIC_SHIFT_AMOUNT_M = 2400;
+const THICK_FOG_VISIBILITY_M = 25;
+const DASH_REPEAT_PX = 56;
+const ROAD_SCROLL_PX_PER_M = 3.8;
 
 interface ActiveBannerState {
   clipKey: string;
@@ -65,6 +76,126 @@ interface ActiveBannerState {
   distanceM: number;
   timestamp: number;
   fromBackend: boolean;
+  stageLabel?: string;
+}
+
+interface RejectedNoticeState {
+  message: string;
+  timestamp: number;
+}
+
+function stepConvoyVehicles(prev: SimVehicle[], dt: number): SimVehicle[] {
+  if (prev.length === 0) return prev;
+  const c01Prev = prev.find((v) => v.vid === "c01") ?? prev[0];
+
+  const working = prev.map((v) => {
+    let nextSpeedMs = v.speedMs;
+    let nextStatus = v.status;
+
+    if (v.status === "BRAKING") {
+      nextSpeedMs = Math.max(0, v.speedMs - 3.8 * dt);
+      if (nextSpeedMs <= 0.12) {
+        nextSpeedMs = 0;
+        nextStatus = "STOPPED";
+      }
+    } else if (v.status === "ALERTED") {
+      nextSpeedMs = Math.max(0, v.speedMs - 6.5 * dt);
+      if (nextSpeedMs <= 0.15) {
+        nextSpeedMs = 0;
+        nextStatus = "STOPPED";
+      }
+    } else if (v.status === "STOPPED") {
+      nextSpeedMs = 0;
+    } else {
+      nextSpeedMs = Math.min(v.cruiseSpeedMs, v.speedMs + 3.9 * dt);
+    }
+
+    const nextPos = v.positionM + nextSpeedMs * dt;
+    return {
+      source: v,
+      wasBehindC01: v.vid !== c01Prev.vid && v.positionM < c01Prev.positionM,
+      nextPos,
+      nextSpeedMs,
+      nextStatus,
+    };
+  });
+
+  // Pass 1: Enforce same-lane minimum gap (48m) sorted front-to-back per lane
+  for (const lane of [0, 1, 2] as const) {
+    const laneCars = working
+      .filter((item) => item.source.lane === lane)
+      .sort((a, b) => b.nextPos - a.nextPos);
+    for (let i = 1; i < laneCars.length; i += 1) {
+      const ahead = laneCars[i - 1];
+      const cur = laneCars[i];
+      const maxAllowedPos = ahead.nextPos - MIN_SAME_LANE_GAP_M;
+      if (cur.nextPos > maxAllowedPos) {
+        cur.nextPos = maxAllowedPos;
+        cur.nextSpeedMs = Math.min(cur.nextSpeedMs, ahead.nextSpeedMs);
+        if (cur.nextStatus === "ALERTED" && cur.nextSpeedMs <= 0.15) {
+          cur.nextSpeedMs = 0;
+          cur.nextStatus = "STOPPED";
+        }
+      }
+    }
+  }
+
+  // Pass 2: Enforce trailing-convoy stagger behind c01 (48m behind c01, 36m between trailing cars)
+  const c01Work = working.find((item) => item.source.vid === c01Prev.vid);
+  if (c01Work) {
+    const trailing = working
+      .filter((item) => item.wasBehindC01)
+      .sort((a, b) => b.nextPos - a.nextPos);
+
+    if (trailing.length > 0) {
+      const first = trailing[0];
+      const maxFirstPos = c01Work.nextPos - MIN_SAME_LANE_GAP_M;
+      if (first.nextPos > maxFirstPos) {
+        first.nextPos = maxFirstPos;
+        first.nextSpeedMs = Math.min(first.nextSpeedMs, c01Work.nextSpeedMs);
+        if (first.nextStatus === "ALERTED" && first.nextSpeedMs <= 0.15) {
+          first.nextSpeedMs = 0;
+          first.nextStatus = "STOPPED";
+        }
+      }
+
+      for (let i = 1; i < trailing.length; i += 1) {
+        const ahead = trailing[i - 1];
+        const cur = trailing[i];
+        const maxAllowedPos = ahead.nextPos - MIN_TRAILING_STAGGER_M;
+        if (cur.nextPos > maxAllowedPos) {
+          cur.nextPos = maxAllowedPos;
+          cur.nextSpeedMs = Math.min(cur.nextSpeedMs, ahead.nextSpeedMs);
+          if (cur.nextStatus === "ALERTED" && cur.nextSpeedMs <= 0.15) {
+            cur.nextSpeedMs = 0;
+            cur.nextStatus = "STOPPED";
+          }
+        }
+      }
+    }
+  }
+
+  // Atomic rebase only when all vehicles are CRUISING and c01 > 3200m
+  const allCruising = working.every((item) => item.nextStatus === "CRUISING");
+  const shiftM =
+    allCruising &&
+    c01Work !== undefined &&
+    c01Work.nextPos > ATOMIC_SHIFT_TRIGGER_M
+      ? ATOMIC_SHIFT_AMOUNT_M
+      : 0;
+
+  return working.map((item) => {
+    const finalPos = item.nextPos - shiftM;
+    const coords = positionMToLatLon(finalPos, item.source.heading);
+    return {
+      ...item.source,
+      positionM: finalPos,
+      speedMs: item.nextSpeedMs,
+      lat: coords.lat,
+      lon: coords.lon,
+      status: item.nextStatus,
+    };
+  });
 }
 
 function clampVisibility(value: number): number {
@@ -148,10 +279,14 @@ export function HighwaySimulator({
   const [visibilityM, setVisibilityM] = useState<number>(() =>
     clampVisibility(initialVisibilityM),
   );
+  const [fogModeActive, setFogModeActive] = useState<boolean>(false);
   const [vehicles, setVehicles] = useState<SimVehicle[]>(createInitialVehicles);
+  const [roadScrollPx, setRoadScrollPx] = useState<number>(0);
   const [activeBanner, setActiveBanner] = useState<ActiveBannerState | null>(
     null,
   );
+  const [rejectedNotice, setRejectedNotice] =
+    useState<RejectedNoticeState | null>(null);
   const [waveState, setWaveState] = useState<AlertWaveState | null>(null);
   const [localLatencyMs, setLocalLatencyMs] = useState<number | null>(null);
   const [localLogs, setLocalLogs] = useState<SimLogEntry[]>([]);
@@ -161,6 +296,11 @@ export function HighwaySimulator({
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const waveTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const stage2TimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const roadScrollPxRef = useRef<number>(0);
+  const prevVisibilityBeforeFogRef = useRef<number>(
+    clampVisibility(initialVisibilityM),
+  );
   const unmountedRef = useRef<boolean>(false);
   const reconnectCountRef = useRef<number>(0);
   const vehiclesRef = useRef<SimVehicle[]>(vehicles);
@@ -198,6 +338,13 @@ export function HighwaySimulator({
   const clearWaveTimers = useCallback(() => {
     waveTimersRef.current.forEach((timerId) => clearTimeout(timerId));
     waveTimersRef.current = [];
+  }, []);
+
+  const clearStage2Timer = useCallback(() => {
+    if (stage2TimerRef.current !== null) {
+      clearTimeout(stage2TimerRef.current);
+      stage2TimerRef.current = null;
+    }
   }, []);
 
   const triggerClipCue = useCallback((clipKey: string, dedupeKey?: string) => {
@@ -238,8 +385,8 @@ export function HighwaySimulator({
   }, []);
 
   /**
-   * Propagates visual warning wave across trailing vehicles (c02–c05).
-   * Used both for live backend `simAlerts` and offline fallback preview.
+   * Propagates visual warning wave strictly to trailing vehicles behind sourceCar.
+   * Leading vehicles (e.g. c02 ahead of c01) are never alerted or decelerated.
    */
   const activateWaveHighlight = useCallback(
     (params: {
@@ -252,13 +399,23 @@ export function HighwaySimulator({
       fromBackend: boolean;
       dedupeKey?: string;
       staggerFallback?: boolean;
+      stageLabel?: string;
     }) => {
       const nowMs = Date.now();
       const snapshot = vehiclesRef.current;
       const sourceCar =
-        snapshot.find((v) => v.vid === params.sourceVid) ?? snapshot[0];
+        snapshot.find((v) => v.vid === params.sourceVid) ??
+        snapshot.find((v) => v.vid === "c01") ??
+        snapshot[0];
+      const trailingCars = snapshot.filter(
+        (v) => v.vid !== sourceCar.vid && v.positionM < sourceCar.positionM - 2,
+      );
+      const trailingIds = new Set(trailingCars.map((v) => v.vid));
+      const filteredReachedVids = params.reachedVids.filter((vid) =>
+        trailingIds.has(vid),
+      );
 
-      setActiveBanner({
+      setActiveBanner((prev) => ({
         clipKey: params.clipKey,
         manualKind: params.manualKind,
         urgency: params.urgency,
@@ -266,21 +423,31 @@ export function HighwaySimulator({
         distanceM: params.distanceM,
         timestamp: nowMs,
         fromBackend: params.fromBackend,
-      });
+        stageLabel:
+          params.stageLabel ??
+          (prev &&
+          prev.sourceVid === params.sourceVid &&
+          prev.clipKey === params.clipKey
+            ? prev.stageLabel
+            : undefined),
+      }));
 
       const waveId = `wave-${nowMs}`;
       setWaveState((prev) => ({
-        id: prev ? prev.id : waveId,
+        id: prev && prev.sourceVid === sourceCar.vid ? prev.id : waveId,
         sourceVid: sourceCar.vid,
         originPositionM: sourceCar.positionM,
         originLane: sourceCar.lane,
-        startedAtMs: prev ? prev.startedAtMs : nowMs,
+        startedAtMs:
+          prev && prev.sourceVid === sourceCar.vid ? prev.startedAtMs : nowMs,
         clipKey: params.clipKey,
         urgency: params.urgency,
         reachedVids: Array.from(
           new Set([
-            ...(prev ? prev.reachedVids : [sourceCar.vid]),
-            ...params.reachedVids,
+            ...(prev && prev.sourceVid === sourceCar.vid
+              ? prev.reachedVids.filter((vid) => trailingIds.has(vid))
+              : []),
+            ...filteredReachedVids,
           ]),
         ),
       }));
@@ -289,19 +456,12 @@ export function HighwaySimulator({
 
       if (params.staggerFallback) {
         clearWaveTimers();
-        const orderedQueue = [...snapshot].sort((a, b) => {
-          if (a.vid === sourceCar.vid) return -1;
-          if (b.vid === sourceCar.vid) return 1;
-          const distA =
-            (sourceCar.positionM - a.positionM + HIGHWAY_TRACK_LENGTH_M) %
-            HIGHWAY_TRACK_LENGTH_M;
-          const distB =
-            (sourceCar.positionM - b.positionM + HIGHWAY_TRACK_LENGTH_M) %
-            HIGHWAY_TRACK_LENGTH_M;
-          return distA - distB;
-        });
+        const orderedQueue = [...trailingCars].sort(
+          (a, b) =>
+            sourceCar.positionM - a.positionM - (sourceCar.positionM - b.positionM),
+        );
 
-        orderedQueue.slice(1).forEach((trailingCar, hopIndex) => {
+        orderedQueue.forEach((trailingCar, hopIndex) => {
           const timerId = setTimeout(() => {
             if (unmountedRef.current) return;
             const reachedAt = Date.now();
@@ -335,8 +495,8 @@ export function HighwaySimulator({
         return;
       }
 
-      // Live backend alert: highlight the exact vehicles reported in simAlerts
-      const alertSet = new Set(params.reachedVids);
+      // Live backend alert: strictly intersect with trailing vehicles only
+      const alertSet = new Set(filteredReachedVids);
       setVehicles((prev) =>
         prev.map((v) => {
           if (!alertSet.has(v.vid)) return v;
@@ -371,10 +531,24 @@ export function HighwaySimulator({
 
       if (frame.alerts.length === 0) return;
 
-      const primary = pickPrimaryAlert(frame.alerts);
+      const snapshot = vehiclesRef.current;
+      const car1Now = snapshot.find((v) => v.vid === "c01") ?? snapshot[0];
+      const trailingIdsNow = new Set(
+        snapshot
+          .filter(
+            (v) => v.vid !== car1Now.vid && v.positionM < car1Now.positionM - 2,
+          )
+          .map((v) => v.vid),
+      );
+      const trailingAlerts = frame.alerts.filter((a) =>
+        trailingIdsNow.has(a.vid),
+      );
+      if (trailingAlerts.length === 0) return;
+
+      const primary = pickPrimaryAlert(trailingAlerts);
       if (!primary) return;
 
-      const reachedVids = frame.alerts.map((a) => a.vid);
+      const reachedVids = trailingAlerts.map((a) => a.vid);
       const isNewBatch = lastPlayedKeyRef.current !== primary.hazardId;
 
       activateWaveHighlight({
@@ -393,7 +567,7 @@ export function HighwaySimulator({
         appendLog({
           id: createLogId("in"),
           timestamp: frame.t,
-          title: `simAlerts (${frame.alerts.length})`,
+          title: `simAlerts (${trailingAlerts.length})`,
           summary: `${primary.clipKey} • ${reachedVids.join(", ")} • ${frame.serverLatencyMs} ms`,
           urgency: primary.urgency,
         });
@@ -509,6 +683,7 @@ export function HighwaySimulator({
       unmountedRef.current = true;
       clearReconnectTimer();
       clearWaveTimers();
+      clearStage2Timer();
       stopActiveAlertAudio();
       if (wsRef.current) {
         wsRef.current.onopen = null;
@@ -521,6 +696,7 @@ export function HighwaySimulator({
     };
   }, [
     clearReconnectTimer,
+    clearStage2Timer,
     clearWaveTimers,
     connectSocket,
     isExternallyManaged,
@@ -540,7 +716,7 @@ export function HighwaySimulator({
     return () => clearInterval(intervalId);
   }, [dispatchSimTick]);
 
-  // Physics loop for smooth 5-car convoy motion & collision-free deceleration
+  // Physics loop for smooth 5-car convoy motion, camera-centered road scroll & zero-overlap enforcement
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -549,58 +725,17 @@ export function HighwaySimulator({
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
-      setVehicles((prev) =>
-        prev.map((v, idx) => {
-          let nextSpeedMs = v.speedMs;
-          let nextStatus = v.status;
+      const currentCar1 =
+        vehiclesRef.current.find((v) => v.vid === "c01") ??
+        vehiclesRef.current[0];
+      const nextScroll =
+        (roadScrollPxRef.current +
+          (currentCar1?.speedMs ?? 0) * dt * ROAD_SCROLL_PX_PER_M) %
+        DASH_REPEAT_PX;
+      roadScrollPxRef.current = nextScroll;
+      setRoadScrollPx(nextScroll);
 
-          if (v.status === "BRAKING") {
-            nextSpeedMs = Math.max(0, v.speedMs - 1.8 * dt);
-            if (nextSpeedMs <= 0.12) {
-              nextSpeedMs = 0;
-              nextStatus = "STOPPED";
-            }
-          } else if (v.status === "ALERTED") {
-            nextSpeedMs = Math.max(0, v.speedMs - 7.2 * dt);
-            if (nextSpeedMs <= 0.15) {
-              nextSpeedMs = 0;
-              nextStatus = "STOPPED";
-            }
-          } else if (v.status === "STOPPED") {
-            nextSpeedMs = 0;
-          } else {
-            nextSpeedMs = Math.min(v.cruiseSpeedMs, v.speedMs + 3.9 * dt);
-          }
-
-          // Maintain safe gap behind vehicle ahead when decelerating
-          if (idx > 0 && (nextStatus === "ALERTED" || nextStatus === "BRAKING")) {
-            const ahead = prev[idx - 1];
-            const gapM =
-              (ahead.positionM - v.positionM + HIGHWAY_TRACK_LENGTH_M) %
-              HIGHWAY_TRACK_LENGTH_M;
-            if (gapM < 18) {
-              nextSpeedMs = Math.min(nextSpeedMs, ahead.speedMs);
-            }
-          }
-
-          const rawNextPos = v.positionM + nextSpeedMs * dt * 0.6;
-          const wrappedPos =
-            rawNextPos > HIGHWAY_TRACK_LENGTH_M
-              ? rawNextPos - HIGHWAY_TRACK_LENGTH_M
-              : rawNextPos;
-
-          const coords = positionMToLatLon(wrappedPos, v.heading);
-
-          return {
-            ...v,
-            positionM: wrappedPos,
-            speedMs: nextSpeedMs,
-            lat: coords.lat,
-            lon: coords.lon,
-            status: nextStatus,
-          };
-        }),
-      );
+      setVehicles((prev) => stepConvoyVehicles(prev, dt));
 
       rafId = requestAnimationFrame(step);
     };
@@ -610,19 +745,24 @@ export function HighwaySimulator({
   }, []);
 
   /**
-   * Drops c01 instantaneously from 85 km/h to 10 km/h and injects the
-   * Protocol v1.1 brake SimHazardInput into the next 5 Hz simTick frame.
+   * 2-stage Sudden Brake escalation on c01:
+   * Drops 85 → 10 km/h and emits Stage 1 (`gpsConfirmed: false`), then
+   * 1.4 s later emits Stage 2 (`gpsConfirmed: true`).
    */
   const handleTriggerSuddenSpeedDrop = useCallback(() => {
     unlockBrowserAudio();
+    clearStage2Timer();
+    clearWaveTimers();
+    setRejectedNotice(null);
     lastPlayedKeyRef.current = null;
 
-    const brakeHazard: SimHazardInput = {
+    const nowMs = Date.now();
+    const stage1Hazard: SimHazardInput = {
       vid: "c01",
       kind: "brake",
       peak: 7.9,
       durationMs: 640,
-      gpsConfirmed: true,
+      gpsConfirmed: false,
     };
 
     const nextVehicles = vehiclesRef.current.map((v) =>
@@ -633,51 +773,119 @@ export function HighwaySimulator({
             status: "BRAKING" as const,
             brakeLightsOn: true,
             v2vShieldActive: true,
-            waveAlertedAtMs: Date.now(),
+            waveAlertedAtMs: nowMs,
+            lastUrgency: "warning" as const,
           }
         : v,
     );
+    const car1Next =
+      nextVehicles.find((v) => v.vid === "c01") ?? nextVehicles[0];
     vehiclesRef.current = nextVehicles;
     setVehicles(nextVehicles);
 
-    pendingHazardsRef.current.push(brakeHazard);
+    pendingHazardsRef.current.push(stage1Hazard);
     const emitted = dispatchSimTick();
 
     appendLog({
-      id: createLogId("out-brake"),
-      timestamp: Date.now(),
-      title: "Speed drop (c01)",
+      id: createLogId("out-brake-s1"),
+      timestamp: nowMs,
+      title: "Sudden brake (c01)",
       summary: emitted
-        ? "85 → 10 km/h • sent brake hazard in simTick"
-        : `85 → 10 km/h • local preview (WS ${wsStatusRef.current})`,
+        ? "85 → 10 km/h • Stage 1 (gpsConfirmed: false) • sent in simTick"
+        : `85 → 10 km/h • Stage 1 local preview (WS ${wsStatusRef.current})`,
       urgency: "warning",
     });
 
     const fallbackClip = visibilityM <= 40 ? "hz_brake_150" : "hz_brake_300";
+    const previewDistM = Math.max(50, Math.round(visibilityM * 3));
+
     if (!emitted) {
       activateWaveHighlight({
         sourceVid: "c01",
         clipKey: fallbackClip,
         urgency: "warning",
-        reachedVids: ["c01"],
-        distanceM: Math.max(50, Math.round(visibilityM * 3)),
+        reachedVids: [],
+        distanceM: previewDistM,
         fromBackend: false,
-        dedupeKey: `local-brake-${Date.now()}`,
+        dedupeKey: `local-brake-s1-${nowMs}`,
         staggerFallback: true,
+        stageLabel: "Stage 1 accelerometer trigger",
       });
     } else {
-      setWaveState({
-        id: `wave-${Date.now()}`,
-        sourceVid: "c01",
-        originPositionM: nextVehicles[0].positionM,
-        originLane: nextVehicles[0].lane,
-        startedAtMs: Date.now(),
+      setActiveBanner({
         clipKey: fallbackClip,
         urgency: "warning",
-        reachedVids: ["c01"],
+        sourceVid: "c01",
+        distanceM: previewDistM,
+        timestamp: nowMs,
+        fromBackend: true,
+        stageLabel: "Stage 1 accelerometer trigger",
+      });
+      setWaveState({
+        id: `wave-${nowMs}`,
+        sourceVid: "c01",
+        originPositionM: car1Next.positionM,
+        originLane: car1Next.lane,
+        startedAtMs: nowMs,
+        clipKey: fallbackClip,
+        urgency: "warning",
+        reachedVids: [],
       });
     }
-  }, [activateWaveHighlight, appendLog, dispatchSimTick, visibilityM]);
+
+    stage2TimerRef.current = setTimeout(() => {
+      if (unmountedRef.current) return;
+      stage2TimerRef.current = null;
+      lastPlayedKeyRef.current = null;
+
+      const stage2Now = Date.now();
+      const stage2Hazard: SimHazardInput = {
+        vid: "c01",
+        kind: "brake",
+        peak: 7.9,
+        durationMs: 640,
+        gpsConfirmed: true,
+      };
+      pendingHazardsRef.current.push(stage2Hazard);
+      const emittedStage2 = dispatchSimTick();
+
+      setActiveBanner((prev) =>
+        prev && prev.sourceVid === "c01" && prev.clipKey.startsWith("hz_brake_")
+          ? {
+              ...prev,
+              timestamp: stage2Now,
+              fromBackend: emittedStage2 || prev.fromBackend,
+              stageLabel: "Stage 2 GPS-confirmed",
+            }
+          : {
+              clipKey: fallbackClip,
+              urgency: "warning",
+              sourceVid: "c01",
+              distanceM: previewDistM,
+              timestamp: stage2Now,
+              fromBackend: emittedStage2,
+              stageLabel: "Stage 2 GPS-confirmed",
+            },
+      );
+
+      appendLog({
+        id: createLogId("out-brake-s2"),
+        timestamp: stage2Now,
+        title: "Stage 2 GPS-confirmed",
+        summary: emittedStage2
+          ? "c01 brake escalated (gpsConfirmed: true) • sent in simTick"
+          : `c01 brake escalated (gpsConfirmed: true) • local preview (WS ${wsStatusRef.current})`,
+        urgency: "warning",
+      });
+    }, STAGE2_CONFIRM_DELAY_MS);
+  }, [
+    activateWaveHighlight,
+    appendLog,
+    clearStage2Timer,
+    clearWaveTimers,
+    dispatchSimTick,
+    visibilityM,
+  ]);
 
   /**
    * Triggers a simulated Protocol v1.1 crash hazard on c01 (isolated to role=sim
@@ -685,8 +893,12 @@ export function HighwaySimulator({
    */
   const handleTriggerTestCrash = useCallback(() => {
     unlockBrowserAudio();
+    clearStage2Timer();
+    clearWaveTimers();
+    setRejectedNotice(null);
     lastPlayedKeyRef.current = null;
 
+    const nowMs = Date.now();
     const crashHazard: SimHazardInput = {
       vid: "c01",
       kind: "crash",
@@ -702,10 +914,13 @@ export function HighwaySimulator({
             status: "STOPPED" as const,
             brakeLightsOn: true,
             v2vShieldActive: true,
-            waveAlertedAtMs: Date.now(),
+            waveAlertedAtMs: nowMs,
+            lastUrgency: "critical" as const,
           }
         : v,
     );
+    const car1Next =
+      nextVehicles.find((v) => v.vid === "c01") ?? nextVehicles[0];
     vehiclesRef.current = nextVehicles;
     setVehicles(nextVehicles);
 
@@ -714,7 +929,7 @@ export function HighwaySimulator({
 
     appendLog({
       id: createLogId("out-crash"),
-      timestamp: Date.now(),
+      timestamp: nowMs,
       title: "Test crash (c01)",
       summary: emitted
         ? "42.0 m/s² • sent crash hazard in simTick (sim-isolated)"
@@ -728,28 +943,230 @@ export function HighwaySimulator({
         sourceVid: "c01",
         clipKey: fallbackClip,
         urgency: "critical",
-        reachedVids: ["c01"],
+        reachedVids: [],
         manualKind: "accident",
         distanceM: Math.max(50, Math.round(visibilityM * 3)),
         fromBackend: false,
-        dedupeKey: `local-crash-${Date.now()}`,
+        dedupeKey: `local-crash-${nowMs}`,
         staggerFallback: true,
       });
     } else {
       setWaveState({
-        id: `wave-${Date.now()}`,
+        id: `wave-${nowMs}`,
         sourceVid: "c01",
-        originPositionM: nextVehicles[0].positionM,
-        originLane: nextVehicles[0].lane,
-        startedAtMs: Date.now(),
+        originPositionM: car1Next.positionM,
+        originLane: car1Next.lane,
+        startedAtMs: nowMs,
         clipKey: fallbackClip,
         urgency: "critical",
-        reachedVids: ["c01"],
+        reachedVids: [],
       });
     }
-  }, [activateWaveHighlight, appendLog, dispatchSimTick, visibilityM]);
+  }, [
+    activateWaveHighlight,
+    appendLog,
+    clearStage2Timer,
+    clearWaveTimers,
+    dispatchSimTick,
+    visibilityM,
+  ]);
+
+  /**
+   * Simulates a stalled / stopped vehicle on c01 (`kind: "stopped"`, warning).
+   */
+  const handleTriggerStoppedVehicle = useCallback(() => {
+    unlockBrowserAudio();
+    clearStage2Timer();
+    clearWaveTimers();
+    setRejectedNotice(null);
+    lastPlayedKeyRef.current = null;
+
+    const nowMs = Date.now();
+    const stoppedHazard: SimHazardInput = {
+      vid: "c01",
+      kind: "stopped",
+      gpsConfirmed: true,
+    };
+
+    const nextVehicles = vehiclesRef.current.map((v) =>
+      v.vid === "c01"
+        ? {
+            ...v,
+            speedMs: 0,
+            status: "STOPPED" as const,
+            brakeLightsOn: true,
+            v2vShieldActive: true,
+            waveAlertedAtMs: nowMs,
+            lastUrgency: "warning" as const,
+          }
+        : v,
+    );
+    const car1Next =
+      nextVehicles.find((v) => v.vid === "c01") ?? nextVehicles[0];
+    vehiclesRef.current = nextVehicles;
+    setVehicles(nextVehicles);
+
+    pendingHazardsRef.current.push(stoppedHazard);
+    const emitted = dispatchSimTick();
+
+    appendLog({
+      id: createLogId("out-stopped"),
+      timestamp: nowMs,
+      title: "Stopped vehicle (c01)",
+      summary: emitted
+        ? "c01 stalled (0 km/h) • sent stopped hazard in simTick"
+        : `c01 stalled (0 km/h) • local preview (WS ${wsStatusRef.current})`,
+      urgency: "warning",
+    });
+
+    const fallbackClip = visibilityM <= 40 ? "hz_stopped_150" : "hz_stopped_300";
+    if (!emitted) {
+      activateWaveHighlight({
+        sourceVid: "c01",
+        clipKey: fallbackClip,
+        urgency: "warning",
+        reachedVids: [],
+        manualKind: "stopped",
+        distanceM: Math.max(50, Math.round(visibilityM * 3)),
+        fromBackend: false,
+        dedupeKey: `local-stopped-${nowMs}`,
+        staggerFallback: true,
+      });
+    } else {
+      setWaveState({
+        id: `wave-${nowMs}`,
+        sourceVid: "c01",
+        originPositionM: car1Next.positionM,
+        originLane: car1Next.lane,
+        startedAtMs: nowMs,
+        clipKey: fallbackClip,
+        urgency: "warning",
+        reachedVids: [],
+      });
+    }
+  }, [
+    activateWaveHighlight,
+    appendLog,
+    clearStage2Timer,
+    clearWaveTimers,
+    dispatchSimTick,
+    visibilityM,
+  ]);
+
+  /**
+   * Simulates a manual road-object hazard report from c01 (`gpsConfirmed: false`, advisory).
+   */
+  const handleTriggerManualHazard = useCallback(() => {
+    unlockBrowserAudio();
+    clearStage2Timer();
+    clearWaveTimers();
+    setRejectedNotice(null);
+    lastPlayedKeyRef.current = null;
+
+    const nowMs = Date.now();
+    const manualHazard: SimHazardInput = {
+      vid: "c01",
+      kind: "manual",
+      manualKind: "object",
+      gpsConfirmed: false,
+    };
+
+    const nextVehicles = vehiclesRef.current.map((v) =>
+      v.vid === "c01"
+        ? {
+            ...v,
+            v2vShieldActive: true,
+            waveAlertedAtMs: nowMs,
+            lastUrgency: "advisory" as const,
+          }
+        : v,
+    );
+    const car1Next =
+      nextVehicles.find((v) => v.vid === "c01") ?? nextVehicles[0];
+    vehiclesRef.current = nextVehicles;
+    setVehicles(nextVehicles);
+
+    pendingHazardsRef.current.push(manualHazard);
+    const emitted = dispatchSimTick();
+
+    appendLog({
+      id: createLogId("out-manual"),
+      timestamp: nowMs,
+      title: "Manual hazard (c01)",
+      summary: emitted
+        ? "Road object (gpsConfirmed: false) • sent manual hazard in simTick"
+        : `Road object • local advisory preview (WS ${wsStatusRef.current})`,
+      urgency: "advisory",
+    });
+
+    const fallbackClip = visibilityM <= 40 ? "hz_manual_150" : "hz_manual_300";
+    if (!emitted) {
+      activateWaveHighlight({
+        sourceVid: "c01",
+        clipKey: fallbackClip,
+        urgency: "advisory",
+        reachedVids: [],
+        manualKind: "object",
+        distanceM: Math.max(50, Math.round(visibilityM * 3)),
+        fromBackend: false,
+        dedupeKey: `local-manual-${nowMs}`,
+        staggerFallback: true,
+      });
+    } else {
+      setWaveState({
+        id: `wave-${nowMs}`,
+        sourceVid: "c01",
+        originPositionM: car1Next.positionM,
+        originLane: car1Next.lane,
+        startedAtMs: nowMs,
+        clipKey: fallbackClip,
+        urgency: "advisory",
+        reachedVids: [],
+      });
+    }
+  }, [
+    activateWaveHighlight,
+    appendLog,
+    clearStage2Timer,
+    clearWaveTimers,
+    dispatchSimTick,
+    visibilityM,
+  ]);
+
+  /**
+   * Demonstrates Protocol v1.1 duration-gate false-positive rejection.
+   * Never emits any simTick hazard and never decelerates any vehicle.
+   */
+  const handlePotholeReject = useCallback(() => {
+    const nowMs = Date.now();
+    const message =
+      "Pothole jolt rejected (180ms < 400ms min duration) — zero false alarm";
+    setRejectedNotice({ message, timestamp: nowMs });
+    appendLog({
+      id: createLogId("filter-pothole"),
+      timestamp: nowMs,
+      title: "Pothole rejected",
+      summary: "180ms jolt < 400ms min duration — zero false alarm",
+    });
+  }, [appendLog]);
+
+  /**
+   * Toggles thick fog override (25m visibility) on or off.
+   */
+  const handleToggleThickFog = useCallback(() => {
+    setFogModeActive((prev) => {
+      if (prev) {
+        setVisibilityM(clampVisibility(prevVisibilityBeforeFogRef.current));
+        return false;
+      }
+      prevVisibilityBeforeFogRef.current = visibilityM;
+      setVisibilityM(THICK_FOG_VISIBILITY_M);
+      return true;
+    });
+  }, [visibilityM]);
 
   const handleReset = useCallback(() => {
+    clearStage2Timer();
     clearWaveTimers();
     stopActiveAlertAudio();
     lastPlayedKeyRef.current = null;
@@ -758,9 +1175,13 @@ export function HighwaySimulator({
     vehiclesRef.current = fresh;
     setVehicles(fresh);
     setActiveBanner(null);
+    setRejectedNotice(null);
     setWaveState(null);
     setLocalLatencyMs(null);
-  }, [clearWaveTimers]);
+    setFogModeActive(false);
+    setVisibilityM(clampVisibility(initialVisibilityM));
+    prevVisibilityBeforeFogRef.current = clampVisibility(initialVisibilityM);
+  }, [clearStage2Timer, clearWaveTimers, initialVisibilityM]);
 
   const recentEvents = useMemo(() => {
     if (!externalLogs || externalLogs.length === 0) {
@@ -793,12 +1214,25 @@ export function HighwaySimulator({
     return Math.round(28 + ((visibilityM - MIN_VISIBILITY_M) / 135) * 105);
   }, [visibilityM]);
 
-  const waveOriginLeftPct = waveState
-    ? (waveState.originPositionM / HIGHWAY_TRACK_LENGTH_M) * 90 + 5
+  const car1 = vehicles.find((v) => v.vid === "c01") ?? vehicles[0];
+  const aheadCar = vehicles.find((v) => v.vid === "c02");
+  const c02RelM = aheadCar ? aheadCar.positionM - car1.positionM : 0;
+  const c02LeftPct = aheadCar
+    ? CAR1_ANCHOR_PCT + (c02RelM / SIM_VIEWPORT_SPAN_M) * 86
     : 0;
-  const waveOriginTopPct = waveState
-    ? LANE_TOP_PERCENT[waveState.originLane]
-    : 50;
+  const showC02OffscreenPill = aheadCar !== undefined && c02LeftPct > 98;
+
+  const trailingPool = vehicles.filter(
+    (v) => v.vid !== car1.vid && v.positionM < car1.positionM - 2,
+  );
+  const trailingTotal = trailingPool.length;
+  const trailingPoolIds = new Set(trailingPool.map((v) => v.vid));
+  const trailingReached = waveState
+    ? waveState.reachedVids.filter((vid) => trailingPoolIds.has(vid)).length
+    : 0;
+
+  const waveOriginLeftPct = CAR1_ANCHOR_PCT;
+  const waveOriginTopPct = LANE_TOP_PERCENT[car1.lane];
 
   const activeCaption = useMemo(() => {
     if (!activeBanner) return null;
@@ -859,56 +1293,108 @@ export function HighwaySimulator({
     <section
       className={`flex flex-col gap-6 rounded-2xl border border-slate-200/90 bg-white p-6 text-slate-900 shadow-sm ring-1 ring-slate-950/[0.03] transition-colors dark:border-slate-800/90 dark:bg-slate-900/95 dark:text-slate-100 dark:shadow-none dark:ring-white/[0.04] sm:p-7 ${className ?? ""}`}
     >
-      {/* Clean Header with 3 Controls */}
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200/80 pb-5 dark:border-slate-800 sm:items-center">
-        <div className="flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-              5-Car Highway Simulator
-            </h2>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold tracking-wide text-slate-600 uppercase tabular-nums dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
-              <Activity
-                className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
-                aria-hidden="true"
-              />
-              5 Hz Telemetry
-            </span>
+      {/* Header + Interactive Simulation Edge Cases Toolbar */}
+      <header className="flex flex-col gap-4 border-b border-slate-200/80 pb-5 dark:border-slate-800">
+        <div className="flex flex-wrap items-start justify-between gap-3 sm:items-center">
+          <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+                5-Car Highway Simulator
+              </h2>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold tracking-wide text-slate-600 uppercase tabular-nums dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300">
+                <Activity
+                  className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
+                  aria-hidden="true"
+                />
+                5 Hz Telemetry
+              </span>
+            </div>
+            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+              Camera locked to{" "}
+              <span className="font-mono text-xs font-semibold text-sky-700 dark:text-sky-400">
+                c01
+              </span>{" "}
+              on Yamuna Expressway — alerts route strictly behind{" "}
+              <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
+                c01
+              </span>
+              ; leading traffic (
+              <span className="font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                c02
+              </span>
+              ) stays clear.
+            </p>
           </div>
-          <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-            Yamuna Expressway convoy (
-            <span className="font-mono text-xs font-semibold text-slate-800 dark:text-slate-200">
-              c01–c05
-            </span>
-            ) streaming Protocol v1.1 telemetry at 5 Hz.
-          </p>
+
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-slate-400/80 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white"
+          >
+            <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Reset</span>
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        {/* Edge Cases Toolbar */}
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleTriggerSuddenSpeedDrop}
-            className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm ring-1 ring-rose-700/20 transition hover:bg-rose-700 active:scale-[0.98] dark:bg-rose-600 dark:ring-rose-400/25 dark:hover:bg-rose-500"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-2 text-xs font-semibold text-white shadow-xs ring-1 ring-rose-700/20 transition hover:bg-rose-700 active:scale-[0.98] dark:bg-rose-600 dark:ring-rose-400/25 dark:hover:bg-rose-500"
           >
-            <Zap className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Trigger Sudden Speed Drop (Car 1)</span>
+            <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Sudden Brake</span>
           </button>
 
           <button
             type="button"
             onClick={handleTriggerTestCrash}
-            className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm ring-1 ring-amber-600/20 transition hover:bg-amber-400 active:scale-[0.98] dark:bg-amber-500 dark:text-slate-950 dark:ring-amber-300/30 dark:hover:bg-amber-400"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-2 text-xs font-semibold text-slate-950 shadow-xs ring-1 ring-amber-600/20 transition hover:bg-amber-400 active:scale-[0.98] dark:bg-amber-500 dark:text-slate-950 dark:ring-amber-300/30 dark:hover:bg-amber-400"
           >
-            <AlertOctagon className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Trigger Test Crash (c01)</span>
+            <AlertOctagon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Test Crash</span>
           </button>
 
           <button
             type="button"
-            onClick={handleReset}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 shadow-xs transition hover:border-slate-400/80 hover:bg-slate-50 hover:text-slate-900 active:scale-[0.98] dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800 dark:hover:text-white"
+            onClick={handleTriggerStoppedVehicle}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-xs font-semibold text-orange-900 shadow-xs transition hover:border-orange-400 hover:bg-orange-100 active:scale-[0.98] dark:border-orange-500/40 dark:bg-orange-950/45 dark:text-orange-200 dark:hover:border-orange-400/60 dark:hover:bg-orange-950/75"
           >
-            <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Reset</span>
+            <Pause className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Stopped Vehicle</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTriggerManualHazard}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-900 shadow-xs transition hover:border-sky-400 hover:bg-sky-100 active:scale-[0.98] dark:border-sky-500/40 dark:bg-sky-950/45 dark:text-sky-200 dark:hover:border-sky-400/60 dark:hover:bg-sky-950/75"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Manual Hazard</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePotholeReject}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-900 shadow-xs transition hover:border-emerald-400 hover:bg-emerald-100 active:scale-[0.98] dark:border-emerald-500/40 dark:bg-emerald-950/45 dark:text-emerald-200 dark:hover:border-emerald-400/60 dark:hover:bg-emerald-950/75"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Pothole Reject</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={fogModeActive}
+            onClick={handleToggleThickFog}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold shadow-xs transition active:scale-[0.98] ${
+              fogModeActive
+                ? "border-slate-700 bg-slate-800 text-white hover:bg-slate-700 dark:border-slate-300 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                : "border-slate-300 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-slate-600 dark:hover:bg-slate-800"
+            }`}
+          >
+            <CloudFog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Thick Fog (25m)</span>
           </button>
         </div>
       </header>
@@ -940,9 +1426,15 @@ export function HighwaySimulator({
                 />
               )}
               {waveState
-                ? `V2V Wave Active (${waveState.reachedVids.length}/${vehicles.length})`
+                ? `V2V Wave Active (${trailingReached}/${trailingTotal} trailing warned)`
                 : "V2V Shield Standby"}
             </span>
+            {fogModeActive && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-slate-200/80 px-2.5 py-0.5 text-xs font-semibold text-slate-800 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200">
+                <CloudFog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                Fog Mode Active
+              </span>
+            )}
             {displayedLatencyMs !== null && (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-800 tabular-nums dark:border-emerald-500/30 dark:bg-emerald-950/45 dark:text-emerald-300">
                 <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -979,7 +1471,13 @@ export function HighwaySimulator({
                 max={MAX_VISIBILITY_M}
                 step={5}
                 value={visibilityM}
-                onChange={(e) => setVisibilityM(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextVal = Number(e.target.value);
+                  setVisibilityM(nextVal);
+                  if (nextVal !== THICK_FOG_VISIBILITY_M) {
+                    setFogModeActive(false);
+                  }
+                }}
                 className={`relative z-10 w-full cursor-pointer bg-transparent ${styles.fogSlider}`}
               />
             </div>
@@ -1003,12 +1501,13 @@ export function HighwaySimulator({
           <div className="pointer-events-none absolute inset-x-0 top-2 h-px bg-white/20" />
           <div className="pointer-events-none absolute inset-x-0 bottom-2 h-px bg-white/20" />
 
-          {/* Lane Dividers */}
+          {/* Scrolling Lane Dividers */}
           <div
             className="pointer-events-none absolute inset-x-0 top-1/3 h-0.5"
             style={{
               backgroundImage:
                 "repeating-linear-gradient(90deg, rgba(255,255,255,0.45) 0 28px, transparent 28px 56px)",
+              backgroundPositionX: `-${roadScrollPx}px`,
             }}
           />
           <div
@@ -1016,6 +1515,7 @@ export function HighwaySimulator({
             style={{
               backgroundImage:
                 "repeating-linear-gradient(90deg, rgba(255,255,255,0.45) 0 28px, transparent 28px 56px)",
+              backgroundPositionX: `-${roadScrollPx}px`,
             }}
           />
 
@@ -1042,7 +1542,21 @@ export function HighwaySimulator({
             style={{ opacity: Math.min(0.95, fogOpacity + 0.1) }}
           />
 
-          {/* Expanding Radar Wave from c01 */}
+          {/* Off-screen leading vehicle indicator (c02 ahead never stopped) */}
+          {showC02OffscreenPill && aheadCar && (
+            <div
+              className="pointer-events-none absolute top-4 right-3 z-[7] inline-flex items-center gap-1.5 rounded-full border border-emerald-400/70 bg-emerald-950/90 px-3 py-1 font-mono text-[11px] font-semibold text-emerald-100 shadow-lg backdrop-blur-sm tabular-nums"
+              role="status"
+            >
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
+              <span>
+                c02 (Ahead) • Clear · {msToKmh(aheadCar.speedMs)} km/h (+
+                {Math.round(c02RelM)}m) →
+              </span>
+            </div>
+          )}
+
+          {/* Expanding Radar Wave anchored on c01 */}
           {waveState && (
             <div
               key={waveState.id}
@@ -1065,12 +1579,18 @@ export function HighwaySimulator({
             </div>
           )}
 
-          {/* 5 Vehicles */}
+          {/* 5 Vehicles positioned relative to c01 */}
           {vehicles.map((vehicle) => {
-            const leftPct = (vehicle.positionM / HIGHWAY_TRACK_LENGTH_M) * 90 + 5;
+            const relM = vehicle.positionM - car1.positionM;
+            const leftPct = CAR1_ANCHOR_PCT + (relM / SIM_VIEWPORT_SPAN_M) * 86;
+            if (leftPct < -6 || leftPct > 98) {
+              return null;
+            }
             const topPct = LANE_TOP_PERCENT[vehicle.lane];
             const isWaveReached =
-              waveState?.reachedVids.includes(vehicle.vid) ?? false;
+              vehicle.vid !== car1.vid &&
+              vehicle.positionM < car1.positionM - 2 &&
+              (waveState?.reachedVids.includes(vehicle.vid) ?? false);
 
             const bodyTone =
               vehicle.status === "BRAKING"
@@ -1157,15 +1677,37 @@ export function HighwaySimulator({
           })}
         </div>
 
-        {/* Distance Axis */}
+        {/* Car-1-Relative Distance Axis */}
         <div className="mt-2.5 flex justify-between px-1 font-mono text-[11px] font-medium text-slate-500 tabular-nums dark:text-slate-400">
-          <span>0m</span>
-          <span>80m</span>
-          <span>160m</span>
-          <span>240m</span>
-          <span>{HIGHWAY_TRACK_LENGTH_M}m</span>
+          <span>-140m (Behind)</span>
+          <span>-70m</span>
+          <span className="font-semibold text-sky-700 dark:text-sky-400">
+            Car 1 (0m)
+          </span>
+          <span>+70m</span>
+          <span>+120m (Ahead)</span>
         </div>
       </div>
+
+      {/* Pothole Jolt Rejection Status Banner (zero false alarm) */}
+      {rejectedNotice && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/90 bg-slate-50/95 px-4 py-3 text-slate-900 shadow-xs transition-colors dark:border-emerald-500/35 dark:bg-slate-800/75 dark:text-slate-100"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+            <ShieldCheck
+              className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+            <span>{rejectedNotice.message}</span>
+          </span>
+          <span className="font-mono text-[11px] text-slate-500 tabular-nums dark:text-slate-400">
+            {new Date(rejectedNotice.timestamp).toLocaleTimeString()}
+          </span>
+        </div>
+      )}
 
       {/* Calm Hindi + English Banner via getClipCaption */}
       {activeBanner && activeCaption && bannerTheme && (
@@ -1177,7 +1719,7 @@ export function HighwaySimulator({
           <div
             className={`flex flex-wrap items-center justify-between gap-2 text-xs font-semibold ${bannerTheme.header}`}
           >
-            <span className="inline-flex items-center gap-2">
+            <span className="inline-flex flex-wrap items-center gap-2">
               <BannerIcon
                 className={`h-4 w-4 shrink-0 ${bannerTheme.iconColor}`}
                 aria-hidden="true"
@@ -1188,6 +1730,13 @@ export function HighwaySimulator({
                 <span className="font-mono">{activeBanner.clipKey}</span> (
                 {activeBanner.urgency})
               </span>
+              {activeBanner.stageLabel && (
+                <span
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tracking-wide uppercase ${bannerTheme.chip}`}
+                >
+                  {activeBanner.stageLabel}
+                </span>
+              )}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${bannerTheme.chip}`}
@@ -1229,7 +1778,8 @@ export function HighwaySimulator({
               aria-hidden="true"
             />
             <span>
-              No events yet. Trigger a speed drop or test crash on{" "}
+              No events yet. Trigger a sudden brake, crash, stopped vehicle, or
+              edge case on{" "}
               <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
                 c01
               </span>{" "}
@@ -1239,14 +1789,18 @@ export function HighwaySimulator({
         ) : (
           <ul className="flex flex-col divide-y divide-slate-200/80 rounded-xl border border-slate-200/90 bg-white dark:divide-slate-800/80 dark:border-slate-800 dark:bg-slate-900/90">
             {recentEvents.map((entry) => {
+              const lowerTitle = entry.title.toLowerCase();
               const badgeStyle =
                 entry.urgency === "critical"
                   ? "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/55 dark:text-rose-300"
                   : entry.urgency === "warning"
                     ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/55 dark:text-amber-300"
-                    : entry.title.toLowerCase() === "connected"
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-300"
-                      : "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300";
+                    : entry.urgency === "advisory"
+                      ? "border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-500/30 dark:bg-sky-950/50 dark:text-sky-300"
+                      : lowerTitle === "connected" ||
+                          lowerTitle.includes("rejected")
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        : "border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300";
 
               return (
                 <li

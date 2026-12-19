@@ -9,6 +9,10 @@ export const DEFAULT_VISIBILITY_M = 30;
 export const DEFAULT_COMPARISON_VISIBILITY_M = 20;
 
 export const HIGHWAY_TRACK_LENGTH_M = 320;
+export const SIM_VIEWPORT_SPAN_M = 260;
+export const CAR1_ANCHOR_PCT = 54;
+export const MIN_SAME_LANE_GAP_M = 48;
+export const MIN_TRAILING_STAGGER_M = 36;
 export const VEHICLE_LENGTH_M = 4.8;
 
 /** Protocol v1.1 simulation frame rate: 5 Hz (200 ms interval). */
@@ -51,24 +55,24 @@ export function positionMToLatLon(
 
 export const DEFAULT_CONVOY_VEHICLES = [
   {
-    carNumber: 1,
-    vid: "c01",
-    label: "Car 1 • Lead Sedan",
-    shortLabel: "c01 • Car 1",
-    role: "LEAD" as const,
-    lane: 1 as const,
-    positionM: 255,
+    carNumber: 2,
+    vid: "c02",
+    label: "Car 2 • Ahead SUV",
+    shortLabel: "c02 • Ahead",
+    role: "CONVOY" as const,
+    lane: 0 as const,
+    positionM: 256,
     speedMs: kmhToMs(85),
   },
   {
-    carNumber: 2,
-    vid: "c02",
-    label: "Car 2 • SUV Alpha",
-    shortLabel: "c02 • Car 2",
-    role: "CONVOY" as const,
+    carNumber: 1,
+    vid: "c01",
+    label: "Car 1 • Center Sedan",
+    shortLabel: "c01 • Car 1",
+    role: "LEAD" as const,
     lane: 1 as const,
-    positionM: 205,
-    speedMs: kmhToMs(86),
+    positionM: 180,
+    speedMs: kmhToMs(85),
   },
   {
     carNumber: 3,
@@ -76,9 +80,9 @@ export const DEFAULT_CONVOY_VEHICLES = [
     label: "Car 3 • Express Bus",
     shortLabel: "c03 • Car 3",
     role: "CONVOY" as const,
-    lane: 0 as const,
-    positionM: 155,
-    speedMs: kmhToMs(82),
+    lane: 1 as const,
+    positionM: 130,
+    speedMs: kmhToMs(85),
   },
   {
     carNumber: 4,
@@ -87,8 +91,8 @@ export const DEFAULT_CONVOY_VEHICLES = [
     shortLabel: "c04 • Car 4",
     role: "CONVOY" as const,
     lane: 2 as const,
-    positionM: 105,
-    speedMs: kmhToMs(90),
+    positionM: 88,
+    speedMs: kmhToMs(85),
   },
   {
     carNumber: 5,
@@ -96,9 +100,9 @@ export const DEFAULT_CONVOY_VEHICLES = [
     label: "Car 5 • Freight Rig",
     shortLabel: "c05 • Car 5",
     role: "TAIL" as const,
-    lane: 1 as const,
-    positionM: 52,
-    speedMs: kmhToMs(80),
+    lane: 0 as const,
+    positionM: 46,
+    speedMs: kmhToMs(85),
   },
 ] as const;
 

@@ -1,7 +1,36 @@
+import { NativeModules } from "react-native";
 import type { DriverLanguage } from "@dhundh-kavach/shared";
 
-const RAW_WSS_URL =
-  process.env.EXPO_PUBLIC_WSS_URL || process.env.WSS_URL || "ws://localhost:8080";
+const DEFAULT_FALLBACK_WSS_URL = "ws://localhost:8080";
+
+function deriveWssUrlFromBundler(): string {
+  try {
+    const sourceCode = (
+      NativeModules as { SourceCode?: { scriptURL?: unknown } } | undefined
+    )?.SourceCode;
+    const scriptUrl = sourceCode?.scriptURL;
+    if (typeof scriptUrl !== "string") {
+      return DEFAULT_FALLBACK_WSS_URL;
+    }
+    const match = scriptUrl.match(/^https?:\/\/([^/:]+)(?::\d+)?\//);
+    const hostname = match?.[1];
+    if (!hostname) {
+      return DEFAULT_FALLBACK_WSS_URL;
+    }
+    const lowerHost = hostname.toLowerCase();
+    if (lowerHost === "localhost" || lowerHost === "127.0.0.1") {
+      return DEFAULT_FALLBACK_WSS_URL;
+    }
+    return `ws://${hostname}:8080`;
+  } catch {
+    return DEFAULT_FALLBACK_WSS_URL;
+  }
+}
+
+const ENV_WSS_URL =
+  process.env.EXPO_PUBLIC_WSS_URL?.trim() || process.env.WSS_URL?.trim();
+
+const RAW_WSS_URL = ENV_WSS_URL || deriveWssUrlFromBundler();
 
 /**
  * Base WebSocket URL with any accidental query string or trailing slash removed.

@@ -2,12 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Easing,
+  Image,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   View,
+  useWindowDimensions,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
@@ -20,6 +21,7 @@ import {
   getClipCaption,
   msToKmh,
 } from "@dhundh-kavach/shared";
+import { RoadAheadModal } from "../components/RoadAheadModal";
 import { SettingsModal } from "../components/SettingsModal";
 import { SignalBars, getSignalBarColor } from "../components/SignalBars";
 import { usePreferences } from "../context/PreferencesContext";
@@ -35,6 +37,8 @@ import {
 } from "../services/backgroundLocationService";
 import type { ConnectionState } from "../services/wsClient";
 import type { AppTheme } from "../theme/theme";
+
+const LOGO_ASSET = require("../../assets/logo.png");
 
 const URGENCY_RANK: Record<AlertUrgency, number> = {
   advisory: 1,
@@ -141,8 +145,10 @@ interface ToastState {
 
 export function DriverHUD(): React.JSX.Element {
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const isCompact = height < 740;
+
   const { theme, themeMode, uiLang, t, toggleTheme } = usePreferences();
-  const styles = useMemo(() => createStyles(theme), [theme]);
 
   const flashAnim = useRef(new Animated.Value(0)).current;
   const standbyPulseAnim = useRef(new Animated.Value(0)).current;
@@ -157,7 +163,21 @@ export function DriverHUD(): React.JSX.Element {
   );
   const [activeAlert, setActiveAlert] = useState<AlertFrame | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [radarOpen, setRadarOpen] = useState(false);
   const [hazardToast, setHazardToast] = useState<ToastState | null>(null);
+
+  const hasAlert = activeAlert !== null;
+  const telemetryMode = serviceState.telemetryMode;
+  const showFallbackBanner =
+    telemetryMode === "offline_fallback" ||
+    telemetryMode === "gps_fallback" ||
+    telemetryMode === "error";
+  const isTightStack = isCompact && (hasAlert || showFallbackBanner);
+
+  const styles = useMemo(
+    () => createStyles(theme, isCompact, hasAlert, isTightStack),
+    [theme, isCompact, hasAlert, isTightStack]
+  );
 
   useEffect(() => {
     void audioAlertService.preloadAll();
@@ -200,6 +220,7 @@ export function DriverHUD(): React.JSX.Element {
   useEffect(() => {
     if (!serviceState.isDriving) {
       setActiveAlert(null);
+      setRadarOpen(false);
       setHazardToast(null);
       if (toastTimerRef.current !== null) {
         clearTimeout(toastTimerRef.current);
@@ -313,6 +334,7 @@ export function DriverHUD(): React.JSX.Element {
   const handleStopDriving = () => {
     triggerMediumHaptic();
     setActiveAlert(null);
+    setRadarOpen(false);
     audioAlertService.clearAll();
     void backgroundLocationService.stopDriving();
   };
@@ -330,6 +352,11 @@ export function DriverHUD(): React.JSX.Element {
   const handleOpenSettings = () => {
     triggerLightHaptic();
     setSettingsOpen(true);
+  };
+
+  const handleOpenRadar = () => {
+    triggerLightHaptic();
+    setRadarOpen(true);
   };
 
   const handleRetryNow = () => {
@@ -370,7 +397,6 @@ export function DriverHUD(): React.JSX.Element {
       : "—";
   const visibilityM = serviceState.config.visibilityM;
   const fogModeActive = serviceState.config.fogMode === true;
-  const telemetryMode = serviceState.telemetryMode;
   const hasLiveAccuracy = serviceState.hasGpsFix && !serviceState.gpsStale;
   const gpsQualityLabel = getGpsQualityLabel(
     serviceState.gpsSignalLevel,
@@ -380,11 +406,16 @@ export function DriverHUD(): React.JSX.Element {
   const isReconnecting =
     serviceState.connectionState === "CONNECTING" ||
     serviceState.connectionState === "RECONNECTING";
-  const showFallbackBanner =
-    telemetryMode === "offline_fallback" ||
-    telemetryMode === "gps_fallback" ||
-    telemetryMode === "error";
   const canRetryConnection = serviceState.lastCloseCode !== 4400;
+
+  const nearestHazardM =
+    serviceState.hazards.length > 0
+      ? Math.round(Math.min(...serviceState.hazards.map((h) => h.distanceM)))
+      : null;
+  const vehiclesAheadSubtitle =
+    nearestHazardM !== null
+      ? `${t.driving.nearestHazardAt} ${nearestHazardM}${t.driving.metersUnit}`
+      : t.driving.roadClearAhead;
 
   const capsuleMeta =
     telemetryMode === "live"
@@ -522,28 +553,36 @@ export function DriverHUD(): React.JSX.Element {
           <View style={styles.alertUrgencyPill}>
             <Ionicons
               name={getUrgencyIcon(activeAlert.urgency)}
-              size={14}
+              size={13}
               color="#FFFFFF"
             />
-            <Text style={styles.alertUrgencyText}>
+            <Text style={styles.alertUrgencyText} numberOfLines={1}>
               {getUrgencyLabel(activeAlert, audioState, t)}
             </Text>
           </View>
+
+          <View style={styles.alertDistanceRow}>
+            <Text style={styles.alertDistanceValue}>
+              {Math.round(activeAlert.distanceM)}
+            </Text>
+            <Text style={styles.alertDistanceUnit}>{t.alert.metersAhead}</Text>
+          </View>
         </View>
 
-        <View style={styles.alertDistanceRow}>
-          <Text style={styles.alertDistanceValue}>
-            {Math.round(activeAlert.distanceM)}
+        <View style={styles.alertCaptionBlock}>
+          <Text style={styles.alertPrimaryCaption} numberOfLines={1}>
+            {primaryCaption}
           </Text>
-          <Text style={styles.alertDistanceUnit}>{t.alert.metersAhead}</Text>
+          {!isTightStack && (
+            <Text style={styles.alertSecondaryCaption} numberOfLines={1}>
+              {secondaryCaption}
+            </Text>
+          )}
         </View>
-
-        <Text style={styles.alertPrimaryCaption}>{primaryCaption}</Text>
-        <Text style={styles.alertSecondaryCaption}>{secondaryCaption}</Text>
 
         <View style={styles.alertFooterRow}>
           <View style={styles.alertMetaChip}>
-            <Text style={styles.alertMetaText}>
+            <Text style={styles.alertMetaText} numberOfLines={1}>
               {activeAlert.reports} {t.alert.reports} ·{" "}
               {Math.round(activeAlert.confidence * 100)}% {t.alert.confidence}
             </Text>
@@ -557,7 +596,7 @@ export function DriverHUD(): React.JSX.Element {
             ]}
             accessibilityRole="button"
           >
-            <Ionicons name="checkmark" size={16} color="#0F172A" />
+            <Ionicons name="checkmark" size={14} color="#0F172A" />
             <Text style={styles.ackButtonText}>{t.alert.acknowledge}</Text>
           </Pressable>
         </View>
@@ -596,27 +635,36 @@ export function DriverHUD(): React.JSX.Element {
 
   return (
     <View style={styles.root}>
-      {/* Minimal Icon-Only Top Bar */}
+      {/* Minimal Icon-Only Top Bar with Crisp Logo */}
       <View
         style={[
           styles.topBar,
-          { paddingTop: Math.max(insets.top + 12, 24) },
+          { paddingTop: Math.max(insets.top + (isCompact ? 6 : 10), 16) },
         ]}
       >
-        <View style={styles.brandBlock}>
-          <Text style={styles.brandTitle} numberOfLines={1}>
-            {t.brand.name}
-          </Text>
-          <View style={styles.statusRow}>
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: statusInfo.color },
-              ]}
+        <View style={styles.brandRow}>
+          <View style={styles.topLogoFrame}>
+            <Image
+              source={LOGO_ASSET}
+              style={styles.topLogoImage}
+              resizeMode="cover"
             />
-            <Text style={styles.statusLabel} numberOfLines={1}>
-              {statusInfo.label}
+          </View>
+          <View style={styles.brandBlock}>
+            <Text style={styles.brandTitle} numberOfLines={1}>
+              {t.brand.name}
             </Text>
+            <View style={styles.statusRow}>
+              <View
+                style={[
+                  styles.statusDot,
+                  { backgroundColor: statusInfo.color },
+                ]}
+              />
+              <Text style={styles.statusLabel} numberOfLines={1}>
+                {statusInfo.label}
+              </Text>
+            </View>
           </View>
         </View>
 
@@ -639,7 +687,7 @@ export function DriverHUD(): React.JSX.Element {
                   ? "volume-mute-outline"
                   : "volume-high-outline"
               }
-              size={20}
+              size={19}
               color={audioState.muted ? theme.danger : theme.textPrimary}
             />
           </Pressable>
@@ -657,7 +705,7 @@ export function DriverHUD(): React.JSX.Element {
           >
             <Ionicons
               name={themeMode === "light" ? "moon-outline" : "sunny-outline"}
-              size={20}
+              size={19}
               color={theme.textPrimary}
             />
           </Pressable>
@@ -673,29 +721,21 @@ export function DriverHUD(): React.JSX.Element {
           >
             <Ionicons
               name="settings-outline"
-              size={20}
+              size={19}
               color={theme.textPrimary}
             />
           </Pressable>
         </View>
       </View>
 
-      {/* Main Content */}
-      <ScrollView
-        style={styles.flex}
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: Math.max(insets.bottom + 20, 28) },
-          !serviceState.isDriving && !activeAlert && styles.standbyScrollGrow,
+      {/* Non-Scrolling Single-Screen Main Content */}
+      <View
+        style={[
+          styles.mainArea,
+          { paddingBottom: Math.max(insets.bottom + (isCompact ? 10 : 14), 14) },
         ]}
-        showsVerticalScrollIndicator={false}
       >
-        <View
-          style={[
-            styles.contentInner,
-            !serviceState.isDriving && !activeAlert && styles.standbyContainer,
-          ]}
-        >
+        <View style={styles.contentInner}>
           {/* Urgency-Driven Alert Banner */}
           {renderAlertBanner()}
 
@@ -728,11 +768,13 @@ export function DriverHUD(): React.JSX.Element {
                     end={{ x: 1, y: 1 }}
                     style={styles.standbyShieldCircle}
                   >
-                    <Ionicons
-                      name="shield-checkmark"
-                      size={44}
-                      color="#FFFFFF"
-                    />
+                    <View style={styles.standbyLogoFrame}>
+                      <Image
+                        source={LOGO_ASSET}
+                        style={styles.standbyLogoImage}
+                        resizeMode="cover"
+                      />
+                    </View>
                   </LinearGradient>
                 </View>
 
@@ -755,7 +797,7 @@ export function DriverHUD(): React.JSX.Element {
                     end={{ x: 1, y: 0 }}
                     style={styles.startBtnGradient}
                   >
-                    <Ionicons name="navigate" size={22} color="#FFFFFF" />
+                    <Ionicons name="navigate" size={21} color="#FFFFFF" />
                     <Text style={styles.startBtnText}>
                       {t.standby.startDriving}
                     </Text>
@@ -765,7 +807,7 @@ export function DriverHUD(): React.JSX.Element {
                 <View style={styles.lockNoteRow}>
                   <Ionicons
                     name="lock-closed-outline"
-                    size={15}
+                    size={14}
                     color={theme.textMuted}
                   />
                   <Text style={styles.lockNoteText}>
@@ -775,134 +817,102 @@ export function DriverHUD(): React.JSX.Element {
               </View>
             </View>
           ) : (
-            /* Active Driving State */
+            /* Active Driving State — Zero-Scroll Balanced Layout */
             <View style={styles.drivingBody}>
-              {/* Active Protection Capsule Row */}
-              <View style={styles.capsulesRow}>
-                <View
-                  style={[
-                    styles.protectionCapsule,
-                    {
-                      backgroundColor: capsuleMeta.bg,
-                      borderColor: capsuleMeta.border,
-                    },
-                  ]}
-                >
-                  {capsuleMeta.pulse ? (
-                    <Animated.View
-                      style={[
-                        styles.liveDot,
-                        {
-                          backgroundColor: capsuleMeta.dot,
-                          opacity: liveDotOpacity,
-                          transform: [{ scale: liveDotScale }],
-                        },
-                      ]}
-                    />
-                  ) : (
-                    <View
-                      style={[
-                        styles.liveDot,
-                        { backgroundColor: capsuleMeta.dot },
-                      ]}
-                    />
-                  )}
-                  <Text
-                    style={[
-                      styles.protectionCapsuleText,
-                      { color: capsuleMeta.text },
-                    ]}
-                  >
-                    {capsuleMeta.label}
-                  </Text>
-                </View>
-
-                {fogModeActive && (
-                  <View style={styles.fogCapsule}>
-                    <Ionicons
-                      name="cloud-outline"
-                      size={14}
-                      color={theme.warningText}
-                    />
-                    <Text style={styles.fogCapsuleText}>
-                      {t.driving.fogMode}
-                    </Text>
-                  </View>
-                )}
-              </View>
-
-              {/* Telemetry Fallback Banner (hidden when telemetryMode === "live") */}
-              {showFallbackBanner &&
-                (telemetryMode === "gps_fallback" ? (
+              {/* Top Section: Capsules + Compact Fallback Banner */}
+              <View style={styles.statusSection}>
+                <View style={styles.capsulesRow}>
                   <View
                     style={[
-                      styles.fallbackBanner,
-                      styles.fallbackBannerWarning,
+                      styles.protectionCapsule,
+                      {
+                        backgroundColor: capsuleMeta.bg,
+                        borderColor: capsuleMeta.border,
+                      },
                     ]}
                   >
+                    {capsuleMeta.pulse ? (
+                      <Animated.View
+                        style={[
+                          styles.liveDot,
+                          {
+                            backgroundColor: capsuleMeta.dot,
+                            opacity: liveDotOpacity,
+                            transform: [{ scale: liveDotScale }],
+                          },
+                        ]}
+                      />
+                    ) : (
+                      <View
+                        style={[
+                          styles.liveDot,
+                          { backgroundColor: capsuleMeta.dot },
+                        ]}
+                      />
+                    )}
+                    <Text
+                      style={[
+                        styles.protectionCapsuleText,
+                        { color: capsuleMeta.text },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {capsuleMeta.label}
+                    </Text>
+                  </View>
+
+                  {fogModeActive && (
+                    <View style={styles.fogCapsule}>
+                      <Ionicons
+                        name="cloud-outline"
+                        size={13}
+                        color={theme.warningText}
+                      />
+                      <Text style={styles.fogCapsuleText}>
+                        {t.driving.fogMode}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
+                {showFallbackBanner &&
+                  (telemetryMode === "gps_fallback" ? (
                     <View
                       style={[
-                        styles.fallbackIconBadge,
-                        {
-                          backgroundColor: isDark
-                            ? "rgba(245, 158, 11, 0.16)"
-                            : "rgba(217, 119, 6, 0.12)",
-                        },
+                        styles.fallbackBanner,
+                        styles.fallbackBannerWarning,
                       ]}
                     >
                       <Ionicons
                         name="locate-outline"
-                        size={18}
+                        size={16}
                         color={theme.warning}
                       />
-                    </View>
-                    <View style={styles.fallbackBodyCol}>
-                      <View style={styles.fallbackHeaderRow}>
-                        <Text
-                          style={[
-                            styles.fallbackTitle,
-                            { color: theme.warningText },
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {serviceState.gpsStale || !serviceState.hasGpsFix
-                            ? t.driving.gpsReacquiring
-                            : t.driving.gpsFallbackTitle}
-                        </Text>
-                        <SignalBars
-                          bars={serviceState.gpsSignalBars}
-                          size="sm"
-                          theme={theme}
-                          accessibilityLabel={gpsQualityLabel}
-                        />
-                      </View>
-                      <Text style={styles.fallbackDesc} numberOfLines={2}>
-                        {t.driving.gpsFallbackBody}
+                      <Text
+                        style={[
+                          styles.fallbackTitle,
+                          { color: theme.warningText },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {serviceState.gpsStale || !serviceState.hasGpsFix
+                          ? t.driving.gpsReacquiring
+                          : t.driving.gpsFallbackTitle}
                       </Text>
+                      <SignalBars
+                        bars={serviceState.gpsSignalBars}
+                        size="sm"
+                        theme={theme}
+                        accessibilityLabel={gpsQualityLabel}
+                      />
                     </View>
-                  </View>
-                ) : (
-                  <View
-                    style={[
-                      styles.fallbackBanner,
-                      telemetryMode === "error" || !isReconnecting
-                        ? styles.fallbackBannerDanger
-                        : styles.fallbackBannerWarning,
-                    ]}
-                  >
+                  ) : (
                     <View
                       style={[
-                        styles.fallbackIconBadge,
-                        {
-                          backgroundColor:
-                            telemetryMode === "error" || !isReconnecting
-                              ? isDark
-                                ? "rgba(239, 68, 68, 0.18)"
-                                : "rgba(220, 38, 38, 0.11)"
-                              : isDark
-                                ? "rgba(245, 158, 11, 0.16)"
-                                : "rgba(217, 119, 6, 0.12)",
-                        },
+                        styles.fallbackBanner,
+                        telemetryMode === "error" || !isReconnecting
+                          ? styles.fallbackBannerDanger
+                          : styles.fallbackBannerWarning,
                       ]}
                     >
                       <Ionicons
@@ -911,16 +921,14 @@ export function DriverHUD(): React.JSX.Element {
                             ? "alert-circle-outline"
                             : "cloud-offline-outline"
                         }
-                        size={18}
+                        size={16}
                         color={
                           telemetryMode === "error" || !isReconnecting
                             ? theme.danger
                             : theme.warning
                         }
                       />
-                    </View>
-                    <View style={styles.fallbackBodyCol}>
-                      <View style={styles.fallbackHeaderRow}>
+                      <View style={styles.fallbackTextCol}>
                         <Text
                           style={[
                             styles.fallbackTitle,
@@ -937,84 +945,57 @@ export function DriverHUD(): React.JSX.Element {
                             ? t.driving.protocolErrorTitle
                             : t.driving.offlineFallbackTitle}
                         </Text>
+                        {serviceState.queuedHazardsCount > 0 && (
+                          <Text style={styles.fallbackQueueInline} numberOfLines={1}>
+                            {serviceState.queuedHazardsCount}{" "}
+                            {t.driving.queuedHazards}
+                          </Text>
+                        )}
                       </View>
-                      <Text style={styles.fallbackDesc} numberOfLines={2}>
-                        {telemetryMode === "error"
-                          ? (serviceState.connectionErrorMessage ??
-                            t.driving.offlineFallbackBody)
-                          : t.driving.offlineFallbackBody}
-                      </Text>
-                      {(serviceState.queuedHazardsCount > 0 ||
-                        canRetryConnection) && (
-                        <View style={styles.fallbackActionsRow}>
-                          {serviceState.queuedHazardsCount > 0 && (
-                            <View
-                              style={[
-                                styles.fallbackQueueChip,
-                                {
-                                  backgroundColor: isDark
-                                    ? "rgba(255, 255, 255, 0.08)"
-                                    : "rgba(15, 23, 42, 0.06)",
-                                },
-                              ]}
-                            >
-                              <Ionicons
-                                name="cloud-upload-outline"
-                                size={12}
-                                color={theme.textSecondary}
-                              />
-                              <Text style={styles.fallbackQueueText}>
-                                {serviceState.queuedHazardsCount}{" "}
-                                {t.driving.queuedHazards}
-                              </Text>
-                            </View>
-                          )}
-                          {canRetryConnection && (
-                            <Pressable
-                              onPress={handleRetryNow}
-                              style={({ pressed }) => [
-                                styles.fallbackRetryBtn,
-                                {
-                                  borderColor:
-                                    telemetryMode === "error" || !isReconnecting
-                                      ? theme.dangerBorder
-                                      : theme.warningBorder,
-                                  backgroundColor: theme.surface,
-                                },
-                                pressed && styles.pressed,
-                              ]}
-                              accessibilityRole="button"
-                            >
-                              <Ionicons
-                                name="refresh-outline"
-                                size={13}
-                                color={
+
+                      {canRetryConnection && (
+                        <Pressable
+                          onPress={handleRetryNow}
+                          style={({ pressed }) => [
+                            styles.fallbackRetryBtn,
+                            {
+                              borderColor:
+                                telemetryMode === "error" || !isReconnecting
+                                  ? theme.dangerBorder
+                                  : theme.warningBorder,
+                              backgroundColor: theme.surface,
+                            },
+                            pressed && styles.pressed,
+                          ]}
+                          accessibilityRole="button"
+                        >
+                          <Ionicons
+                            name="refresh-outline"
+                            size={12}
+                            color={
+                              telemetryMode === "error" || !isReconnecting
+                                ? theme.dangerText
+                                : theme.warningText
+                            }
+                          />
+                          <Text
+                            style={[
+                              styles.fallbackRetryText,
+                              {
+                                color:
                                   telemetryMode === "error" || !isReconnecting
                                     ? theme.dangerText
-                                    : theme.warningText
-                                }
-                              />
-                              <Text
-                                style={[
-                                  styles.fallbackRetryText,
-                                  {
-                                    color:
-                                      telemetryMode === "error" ||
-                                      !isReconnecting
-                                        ? theme.dangerText
-                                        : theme.warningText,
-                                  },
-                                ]}
-                              >
-                                {t.driving.retryNow}
-                              </Text>
-                            </Pressable>
-                          )}
-                        </View>
+                                    : theme.warningText,
+                              },
+                            ]}
+                          >
+                            {t.driving.retryNow}
+                          </Text>
+                        </Pressable>
                       )}
                     </View>
-                  </View>
-                ))}
+                  ))}
+              </View>
 
               {/* Monumental Speedometer Hero Card */}
               <View style={styles.speedCard}>
@@ -1026,7 +1007,7 @@ export function DriverHUD(): React.JSX.Element {
                 <View style={styles.headingPill}>
                   <Ionicons
                     name="compass-outline"
-                    size={16}
+                    size={15}
                     color={theme.accent}
                   />
                   <Text style={styles.headingText}>
@@ -1038,7 +1019,18 @@ export function DriverHUD(): React.JSX.Element {
 
               {/* 2-Column Metric Cards */}
               <View style={styles.metricsRow}>
-                <View style={styles.metricCard}>
+                {/* Tappable Vehicles Ahead Card -> Road Ahead Radar Modal */}
+                <Pressable
+                  onPress={handleOpenRadar}
+                  style={({ pressed }) => [
+                    styles.metricCard,
+                    styles.metricCardInteractive,
+                    pressed && styles.metricCardPressed,
+                  ]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${t.driving.vehiclesAhead}: ${serviceState.vehiclesAhead}`}
+                  accessibilityHint={t.driving.tapToViewRadar}
+                >
                   <View style={styles.metricHeaderRow}>
                     <View
                       style={[
@@ -1048,7 +1040,19 @@ export function DriverHUD(): React.JSX.Element {
                     >
                       <Ionicons
                         name="car-outline"
-                        size={19}
+                        size={17}
+                        color={theme.accent}
+                      />
+                    </View>
+                    <View style={styles.radarHintPill}>
+                      <Ionicons
+                        name="radio-outline"
+                        size={12}
+                        color={theme.accent}
+                      />
+                      <Ionicons
+                        name="chevron-forward"
+                        size={12}
                         color={theme.accent}
                       />
                     </View>
@@ -1060,9 +1064,9 @@ export function DriverHUD(): React.JSX.Element {
                     {serviceState.vehiclesAhead}
                   </Text>
                   <Text style={styles.metricSub} numberOfLines={1}>
-                    {t.driving.withinAlertRange}
+                    {vehiclesAheadSubtitle}
                   </Text>
-                </View>
+                </Pressable>
 
                 <View style={styles.metricCard}>
                   <View style={styles.metricHeaderRow}>
@@ -1081,7 +1085,7 @@ export function DriverHUD(): React.JSX.Element {
                         name={
                           visibilityM !== null ? "eye-outline" : "radio-outline"
                         }
-                        size={19}
+                        size={17}
                         color={
                           visibilityM !== null
                             ? theme.warning
@@ -1139,9 +1143,49 @@ export function DriverHUD(): React.JSX.Element {
 
               {/* 2×2 Report Hazard Card */}
               <View style={styles.hazardCard}>
-                <Text style={styles.hazardSectionTitle}>
-                  {t.hazards.reportHazard}
-                </Text>
+                <View style={styles.hazardHeaderRow}>
+                  <Text style={styles.hazardSectionTitle} numberOfLines={1}>
+                    {t.hazards.reportHazard}
+                  </Text>
+                  {hazardToast && (
+                    <View
+                      style={[
+                        styles.toastPill,
+                        hazardToast.tone === "warning"
+                          ? styles.toastWarning
+                          : styles.toastSuccess,
+                      ]}
+                    >
+                      <Ionicons
+                        name={
+                          hazardToast.tone === "warning"
+                            ? "cloud-offline-outline"
+                            : "checkmark-circle-outline"
+                        }
+                        size={12}
+                        color={
+                          hazardToast.tone === "warning"
+                            ? theme.warningText
+                            : theme.successText
+                        }
+                      />
+                      <Text
+                        style={[
+                          styles.toastText,
+                          {
+                            color:
+                              hazardToast.tone === "warning"
+                                ? theme.warningText
+                                : theme.successText,
+                          },
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {hazardToast.message}
+                      </Text>
+                    </View>
+                  )}
+                </View>
 
                 <View style={styles.hazardGrid}>
                   <View style={styles.hazardRow}>
@@ -1163,11 +1207,11 @@ export function DriverHUD(): React.JSX.Element {
                         >
                           <Ionicons
                             name={tile.icon}
-                            size={22}
+                            size={18}
                             color={tile.iconColor}
                           />
                         </View>
-                        <Text style={styles.hazardTileLabel} numberOfLines={2}>
+                        <Text style={styles.hazardTileLabel} numberOfLines={1}>
                           {tile.label}
                         </Text>
                       </Pressable>
@@ -1193,55 +1237,17 @@ export function DriverHUD(): React.JSX.Element {
                         >
                           <Ionicons
                             name={tile.icon}
-                            size={22}
+                            size={18}
                             color={tile.iconColor}
                           />
                         </View>
-                        <Text style={styles.hazardTileLabel} numberOfLines={2}>
+                        <Text style={styles.hazardTileLabel} numberOfLines={1}>
                           {tile.label}
                         </Text>
                       </Pressable>
                     ))}
                   </View>
                 </View>
-
-                {hazardToast && (
-                  <View
-                    style={[
-                      styles.toastPill,
-                      hazardToast.tone === "warning"
-                        ? styles.toastWarning
-                        : styles.toastSuccess,
-                    ]}
-                  >
-                    <Ionicons
-                      name={
-                        hazardToast.tone === "warning"
-                          ? "cloud-offline-outline"
-                          : "checkmark-circle-outline"
-                      }
-                      size={15}
-                      color={
-                        hazardToast.tone === "warning"
-                          ? theme.warningText
-                          : theme.successText
-                      }
-                    />
-                    <Text
-                      style={[
-                        styles.toastText,
-                        {
-                          color:
-                            hazardToast.tone === "warning"
-                              ? theme.warningText
-                              : theme.successText,
-                        },
-                      ]}
-                    >
-                      {hazardToast.message}
-                    </Text>
-                  </View>
-                )}
               </View>
 
               {/* Stop Driving Button */}
@@ -1255,7 +1261,7 @@ export function DriverHUD(): React.JSX.Element {
               >
                 <Ionicons
                   name="stop-circle-outline"
-                  size={22}
+                  size={21}
                   color="#FFFFFF"
                 />
                 <Text style={styles.stopBtnText}>{t.driving.stopDriving}</Text>
@@ -1263,7 +1269,13 @@ export function DriverHUD(): React.JSX.Element {
             </View>
           )}
         </View>
-      </ScrollView>
+      </View>
+
+      <RoadAheadModal
+        visible={radarOpen}
+        onClose={() => setRadarOpen(false)}
+        serviceState={serviceState}
+      />
 
       <SettingsModal
         visible={settingsOpen}
@@ -1275,15 +1287,20 @@ export function DriverHUD(): React.JSX.Element {
   );
 }
 
-function createStyles(theme: AppTheme) {
+function createStyles(
+  theme: AppTheme,
+  isCompact: boolean,
+  hasAlert: boolean,
+  isTightStack: boolean
+) {
   const isDark = theme.mode === "dark";
 
   const cardShadow = Platform.select({
     ios: {
       shadowColor: "#0B1220",
-      shadowOffset: { width: 0, height: 8 },
-      shadowOpacity: isDark ? 0 : 0.055,
-      shadowRadius: 18,
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: isDark ? 0 : 0.05,
+      shadowRadius: 14,
     },
     android: {
       elevation: isDark ? 0 : 2,
@@ -1296,34 +1313,54 @@ function createStyles(theme: AppTheme) {
       flex: 1,
       backgroundColor: theme.bg,
     },
-    flex: {
-      flex: 1,
-    },
     topBar: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      paddingHorizontal: 20,
-      paddingBottom: 14,
+      paddingHorizontal: 18,
+      paddingBottom: isCompact ? 8 : 10,
       maxWidth: 520,
       width: "100%",
       alignSelf: "center",
     },
+    brandRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      flex: 1,
+      minWidth: 0,
+      paddingRight: 10,
+    },
+    topLogoFrame: {
+      width: 28,
+      height: 28,
+      borderRadius: 8,
+      overflow: "hidden",
+      backgroundColor: "#0B1220",
+      borderWidth: 1,
+      borderColor: isDark
+        ? "rgba(52, 211, 153, 0.35)"
+        : "rgba(15, 23, 42, 0.10)",
+    },
+    topLogoImage: {
+      width: "100%",
+      height: "100%",
+    },
     brandBlock: {
       flex: 1,
-      gap: 3,
-      paddingRight: 12,
+      minWidth: 0,
+      gap: 1,
     },
     brandTitle: {
-      fontSize: 20,
+      fontSize: isCompact ? 17 : 19,
       fontWeight: "800",
-      letterSpacing: -0.45,
+      letterSpacing: -0.4,
       color: theme.brand,
     },
     statusRow: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
+      gap: 5,
     },
     statusDot: {
       width: 7,
@@ -1331,19 +1368,19 @@ function createStyles(theme: AppTheme) {
       borderRadius: 3.5,
     },
     statusLabel: {
-      fontSize: 12.5,
+      fontSize: 11.5,
       fontWeight: "600",
       color: theme.textSecondary,
     },
     topIconActions: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 9,
+      gap: 8,
     },
     circleIconBtn: {
-      width: 40,
-      height: 40,
-      borderRadius: 20,
+      width: isCompact ? 36 : 38,
+      height: isCompact ? 36 : 38,
+      borderRadius: isCompact ? 18 : 19,
       backgroundColor: theme.surface,
       borderWidth: 1,
       borderColor: theme.border,
@@ -1366,35 +1403,32 @@ function createStyles(theme: AppTheme) {
       backgroundColor: theme.dangerBg,
       borderColor: theme.dangerBorder,
     },
-    scrollContent: {
-      paddingHorizontal: 20,
-      paddingTop: 6,
-    },
-    standbyScrollGrow: {
-      flexGrow: 1,
+    mainArea: {
+      flex: 1,
+      paddingHorizontal: 18,
+      paddingTop: 2,
     },
     contentInner: {
+      flex: 1,
       width: "100%",
       maxWidth: 480,
       alignSelf: "center",
-      gap: 16,
-    },
-    standbyContainer: {
-      flexGrow: 1,
-      justifyContent: "center",
+      justifyContent: "space-between",
+      gap: isTightStack ? 8 : isCompact ? 9 : 12,
     },
 
     /* Alert Banner */
     alertBanner: {
-      borderRadius: 24,
-      padding: 20,
+      borderRadius: 20,
+      paddingHorizontal: isCompact ? 13 : 16,
+      paddingVertical: isTightStack ? 9 : isCompact ? 11 : 13,
       borderWidth: 1.5,
-      gap: 10,
+      gap: isTightStack ? 4 : 6,
       shadowColor: "#991B1B",
-      shadowOffset: { width: 0, height: 10 },
-      shadowOpacity: 0.28,
-      shadowRadius: 20,
-      elevation: 8,
+      shadowOffset: { width: 0, height: 8 },
+      shadowOpacity: 0.25,
+      shadowRadius: 16,
+      elevation: 7,
     },
     alertAdvisory: {
       backgroundColor: "#B45309",
@@ -1407,58 +1441,62 @@ function createStyles(theme: AppTheme) {
       shadowColor: "#B91C1C",
     },
     alertSoftened: {
-      opacity: 0.8,
+      opacity: 0.84,
     },
     alertHeaderRow: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
+      gap: 8,
     },
     alertUrgencyPill: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
+      gap: 5,
       backgroundColor: "rgba(0, 0, 0, 0.22)",
-      paddingHorizontal: 11,
-      paddingVertical: 5,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
       borderRadius: 999,
+      flexShrink: 1,
     },
     alertUrgencyText: {
-      fontSize: 12,
+      fontSize: 10.5,
       fontWeight: "800",
-      letterSpacing: 0.5,
+      letterSpacing: 0.45,
       textTransform: "uppercase",
       color: "#FFFFFF",
     },
     alertDistanceRow: {
       flexDirection: "row",
       alignItems: "baseline",
-      gap: 8,
-      marginTop: 2,
+      gap: 5,
     },
     alertDistanceValue: {
-      fontSize: 52,
-      lineHeight: 56,
+      fontSize: isCompact ? 34 : 40,
+      lineHeight: isCompact ? 36 : 42,
       fontWeight: "800",
       color: "#FFFFFF",
-      letterSpacing: -1.5,
+      letterSpacing: -1.2,
       fontVariant: ["tabular-nums"],
       includeFontPadding: false,
     },
     alertDistanceUnit: {
-      fontSize: 20,
+      fontSize: isCompact ? 13 : 15,
       fontWeight: "700",
       color: "rgba(255, 255, 255, 0.9)",
     },
+    alertCaptionBlock: {
+      gap: 1,
+    },
     alertPrimaryCaption: {
-      fontSize: 17,
-      lineHeight: 23,
+      fontSize: isCompact ? 14.5 : 15.5,
+      lineHeight: isCompact ? 19 : 20,
       fontWeight: "700",
       color: "#FFFFFF",
     },
     alertSecondaryCaption: {
-      fontSize: 13.5,
-      lineHeight: 19,
+      fontSize: 12,
+      lineHeight: 16,
       fontWeight: "500",
       color: "rgba(255, 255, 255, 0.82)",
     },
@@ -1466,84 +1504,84 @@ function createStyles(theme: AppTheme) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      flexWrap: "wrap",
-      gap: 10,
-      marginTop: 4,
+      gap: 8,
+      marginTop: 1,
     },
     alertMetaChip: {
       backgroundColor: "rgba(0, 0, 0, 0.2)",
-      paddingHorizontal: 10,
-      paddingVertical: 6,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
       borderRadius: 999,
+      flexShrink: 1,
     },
     alertMetaText: {
-      fontSize: 12,
+      fontSize: 11,
       fontWeight: "600",
       color: "rgba(255, 255, 255, 0.92)",
     },
     ackButton: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 5,
+      gap: 4,
       backgroundColor: "#FFFFFF",
-      paddingHorizontal: 16,
-      paddingVertical: 10,
+      paddingHorizontal: 13,
+      paddingVertical: 6,
       borderRadius: 999,
-      minHeight: 40,
+      minHeight: 32,
       shadowColor: "#000000",
-      shadowOffset: { width: 0, height: 3 },
+      shadowOffset: { width: 0, height: 2 },
       shadowOpacity: 0.14,
-      shadowRadius: 6,
+      shadowRadius: 5,
       elevation: 3,
     },
     ackButtonText: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: "800",
       color: "#0F172A",
     },
 
     /* Standby State */
     standbyBody: {
-      flexGrow: 1,
+      flex: 1,
       justifyContent: "space-between",
-      gap: 36,
-      paddingVertical: 20,
+      paddingVertical: isCompact ? 8 : 18,
     },
     standbyHero: {
+      flex: 1,
       alignItems: "center",
       justifyContent: "center",
-      paddingTop: 18,
+      paddingBottom: isCompact ? 8 : 20,
     },
     radarStage: {
-      width: 176,
-      height: 176,
+      width: isCompact ? 156 : 176,
+      height: isCompact ? 156 : 176,
       alignItems: "center",
       justifyContent: "center",
-      marginBottom: 24,
+      marginBottom: isCompact ? 18 : 24,
     },
     radarRingOuter: {
       position: "absolute",
-      width: 152,
-      height: 152,
-      borderRadius: 76,
+      width: isCompact ? 136 : 152,
+      height: isCompact ? 136 : 152,
+      borderRadius: isCompact ? 68 : 76,
       backgroundColor: isDark
         ? "rgba(16, 185, 129, 0.16)"
         : "rgba(5, 150, 105, 0.12)",
     },
     radarRingInner: {
       position: "absolute",
-      width: 128,
-      height: 128,
-      borderRadius: 64,
+      width: isCompact ? 114 : 128,
+      height: isCompact ? 114 : 128,
+      borderRadius: isCompact ? 57 : 64,
       borderWidth: 1.5,
       borderColor: isDark
         ? "rgba(52, 211, 153, 0.35)"
         : "rgba(5, 150, 105, 0.28)",
     },
     standbyShieldCircle: {
-      width: 108,
-      height: 108,
-      borderRadius: 54,
+      width: isCompact ? 96 : 108,
+      height: isCompact ? 96 : 108,
+      borderRadius: isCompact ? 48 : 54,
       alignItems: "center",
       justifyContent: "center",
       shadowColor: "#047857",
@@ -1552,26 +1590,38 @@ function createStyles(theme: AppTheme) {
       shadowRadius: 24,
       elevation: 10,
     },
+    standbyLogoFrame: {
+      width: 68,
+      height: 68,
+      borderRadius: 18,
+      overflow: "hidden",
+      backgroundColor: "#0B1220",
+      borderWidth: 1.5,
+      borderColor: "rgba(255, 255, 255, 0.35)",
+    },
+    standbyLogoImage: {
+      width: "100%",
+      height: "100%",
+    },
     standbyTitle: {
-      fontSize: 28,
-      lineHeight: 34,
+      fontSize: isCompact ? 25 : 28,
+      lineHeight: isCompact ? 31 : 34,
       fontWeight: "800",
       letterSpacing: -0.6,
       color: theme.textPrimary,
       textAlign: "center",
-      marginBottom: 10,
+      marginBottom: 8,
     },
     standbySubtitle: {
-      fontSize: 15.5,
-      lineHeight: 23,
+      fontSize: isCompact ? 14 : 15,
+      lineHeight: isCompact ? 20 : 22,
       color: theme.textSecondary,
       textAlign: "center",
       paddingHorizontal: 14,
       maxWidth: 380,
     },
     standbyActionBlock: {
-      gap: 16,
-      paddingTop: 8,
+      gap: 12,
     },
     startBtnWrapper: {
       borderRadius: 18,
@@ -1582,7 +1632,7 @@ function createStyles(theme: AppTheme) {
       elevation: 7,
     },
     startBtnGradient: {
-      minHeight: 64,
+      minHeight: isCompact ? 56 : 62,
       borderRadius: 18,
       flexDirection: "row",
       alignItems: "center",
@@ -1591,7 +1641,7 @@ function createStyles(theme: AppTheme) {
       paddingHorizontal: 24,
     },
     startBtnText: {
-      fontSize: 18,
+      fontSize: 17.5,
       fontWeight: "800",
       color: "#FFFFFF",
       letterSpacing: 0.2,
@@ -1600,11 +1650,11 @@ function createStyles(theme: AppTheme) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
-      gap: 7,
+      gap: 6,
       paddingHorizontal: 12,
     },
     lockNoteText: {
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: "500",
       color: theme.textMuted,
       textAlign: "center",
@@ -1612,35 +1662,39 @@ function createStyles(theme: AppTheme) {
 
     /* Active Driving State */
     drivingBody: {
-      gap: 14,
+      flex: 1,
+      justifyContent: "space-between",
+      gap: isTightStack ? 7 : isCompact ? 9 : 12,
+    },
+    statusSection: {
+      gap: isCompact ? 6 : 8,
     },
     capsulesRow: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
       flexWrap: "wrap",
-      gap: 8,
-      marginBottom: 2,
+      gap: 7,
     },
     protectionCapsule: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 8,
-      paddingHorizontal: 14,
-      paddingVertical: 7,
+      gap: 7,
+      paddingHorizontal: 12,
+      paddingVertical: isCompact ? 5 : 6,
       borderRadius: 999,
       backgroundColor: theme.successBg,
       borderWidth: 1,
       borderColor: theme.successBorder,
     },
     liveDot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
+      width: 7,
+      height: 7,
+      borderRadius: 3.5,
       backgroundColor: theme.success,
     },
     protectionCapsuleText: {
-      fontSize: 12.5,
+      fontSize: 11.5,
       fontWeight: "700",
       color: theme.successText,
       letterSpacing: 0.1,
@@ -1648,29 +1702,29 @@ function createStyles(theme: AppTheme) {
     fogCapsule: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 5,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
+      gap: 4,
+      paddingHorizontal: 10,
+      paddingVertical: isCompact ? 5 : 6,
       borderRadius: 999,
       backgroundColor: theme.warningBg,
       borderWidth: 1,
       borderColor: theme.warningBorder,
     },
     fogCapsuleText: {
-      fontSize: 12.5,
+      fontSize: 11.5,
       fontWeight: "700",
       color: theme.warningText,
     },
 
-    /* Telemetry Fallback Banner */
+    /* Compact Single-Line Telemetry Fallback Banner */
     fallbackBanner: {
       flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 11,
-      borderRadius: 18,
+      alignItems: "center",
+      gap: 8,
+      borderRadius: 14,
       borderWidth: 1,
-      paddingHorizontal: 14,
-      paddingVertical: 12,
+      paddingHorizontal: 11,
+      paddingVertical: isCompact ? 6 : 8,
     },
     fallbackBannerWarning: {
       backgroundColor: theme.warningBg,
@@ -1680,88 +1734,54 @@ function createStyles(theme: AppTheme) {
       backgroundColor: theme.dangerBg,
       borderColor: theme.dangerBorder,
     },
-    fallbackIconBadge: {
-      width: 34,
-      height: 34,
-      borderRadius: 11,
-      alignItems: "center",
-      justifyContent: "center",
-      marginTop: 1,
-    },
-    fallbackBodyCol: {
+    fallbackTextCol: {
       flex: 1,
-      gap: 3,
-    },
-    fallbackHeaderRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 8,
+      minWidth: 0,
+      gap: 1,
     },
     fallbackTitle: {
-      flex: 1,
-      fontSize: 13,
+      fontSize: 12,
       fontWeight: "800",
       letterSpacing: -0.1,
+      flexShrink: 1,
     },
-    fallbackDesc: {
-      fontSize: 12,
-      lineHeight: 16.5,
-      fontWeight: "500",
-      color: theme.textSecondary,
-    },
-    fallbackActionsRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      flexWrap: "wrap",
-      gap: 8,
-      marginTop: 6,
-    },
-    fallbackQueueChip: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 5,
-      paddingHorizontal: 9,
-      paddingVertical: 4,
-      borderRadius: 999,
-    },
-    fallbackQueueText: {
-      fontSize: 11.5,
-      fontWeight: "700",
+    fallbackQueueInline: {
+      fontSize: 10.5,
+      fontWeight: "600",
       color: theme.textSecondary,
       fontVariant: ["tabular-nums"],
     },
     fallbackRetryBtn: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 5,
-      paddingHorizontal: 11,
+      gap: 4,
+      paddingHorizontal: 10,
       paddingVertical: 4,
       borderRadius: 999,
       borderWidth: 1,
-      minHeight: 28,
+      minHeight: 26,
     },
     fallbackRetryText: {
-      fontSize: 11.5,
+      fontSize: 11,
       fontWeight: "700",
     },
 
     /* Speedometer Hero Card */
     speedCard: {
       backgroundColor: theme.surface,
-      borderRadius: 28,
+      borderRadius: 24,
       borderWidth: 1,
       borderColor: theme.border,
-      paddingVertical: 28,
-      paddingHorizontal: 20,
+      paddingVertical: hasAlert && isCompact ? 9 : isCompact ? 12 : 18,
+      paddingHorizontal: 18,
       alignItems: "center",
-      gap: 8,
+      gap: isTightStack ? 2 : 4,
       ...cardShadow,
     },
     speedLabel: {
-      fontSize: 12,
+      fontSize: 11,
       fontWeight: "800",
-      letterSpacing: 1.4,
+      letterSpacing: 1.3,
       textTransform: "uppercase",
       color: theme.textMuted,
     },
@@ -1769,34 +1789,34 @@ function createStyles(theme: AppTheme) {
       flexDirection: "row",
       alignItems: "baseline",
       justifyContent: "center",
-      gap: 8,
+      gap: 6,
     },
     speedValue: {
-      fontSize: 84,
-      lineHeight: 90,
+      fontSize: hasAlert && isCompact ? 48 : isCompact ? 56 : 68,
+      lineHeight: hasAlert && isCompact ? 52 : isCompact ? 60 : 72,
       fontWeight: "800",
       color: theme.textPrimary,
-      letterSpacing: -3,
+      letterSpacing: -2.4,
       fontVariant: ["tabular-nums"],
       includeFontPadding: false,
     },
     speedUnit: {
-      fontSize: 20,
+      fontSize: isCompact ? 16 : 18,
       fontWeight: "700",
       color: theme.textSecondary,
     },
     headingPill: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 6,
+      gap: 5,
       backgroundColor: theme.surfaceMuted,
-      paddingHorizontal: 14,
-      paddingVertical: 7,
+      paddingHorizontal: 12,
+      paddingVertical: 5,
       borderRadius: 999,
-      marginTop: 4,
+      marginTop: 2,
     },
     headingText: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: "600",
       color: theme.textSecondary,
     },
@@ -1809,65 +1829,83 @@ function createStyles(theme: AppTheme) {
     /* 2-Column Metrics */
     metricsRow: {
       flexDirection: "row",
-      gap: 12,
+      gap: 10,
     },
     metricCard: {
       flex: 1,
       backgroundColor: theme.surface,
-      borderRadius: 22,
+      borderRadius: 20,
       borderWidth: 1,
       borderColor: theme.border,
-      padding: 16,
-      gap: 4,
+      padding: isCompact ? 11 : 13,
+      gap: 2,
       ...cardShadow,
+    },
+    metricCardInteractive: {
+      borderColor: isDark
+        ? "rgba(16, 185, 129, 0.30)"
+        : "rgba(5, 150, 105, 0.24)",
+    },
+    metricCardPressed: {
+      opacity: 0.85,
+      transform: [{ scale: 0.985 }],
     },
     metricHeaderRow: {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 8,
-      marginBottom: 6,
+      gap: 6,
+      marginBottom: isCompact ? 3 : 4,
     },
     metricIconBadge: {
-      width: 38,
-      height: 38,
-      borderRadius: 12,
+      width: isCompact ? 32 : 34,
+      height: isCompact ? 32 : 34,
+      borderRadius: 10,
       alignItems: "center",
       justifyContent: "center",
+    },
+    radarHintPill: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 1,
+      paddingHorizontal: 6,
+      paddingVertical: 4,
+      borderRadius: 999,
+      backgroundColor: theme.accentBg,
     },
     signalInlinePill: {
       flexDirection: "row",
       alignItems: "center",
-      gap: 5,
-      paddingHorizontal: 8,
-      paddingVertical: 5,
+      gap: 4,
+      paddingHorizontal: 7,
+      paddingVertical: 4,
       borderRadius: 999,
       backgroundColor: theme.surfaceMuted,
       borderWidth: 1,
       borderColor: theme.border,
     },
     signalInlineText: {
-      fontSize: 11,
+      fontSize: 10.5,
       fontWeight: "700",
       color: theme.textSecondary,
       fontVariant: ["tabular-nums"],
     },
     metricLabel: {
-      fontSize: 12.5,
+      fontSize: 11.5,
       fontWeight: "700",
       color: theme.textSecondary,
     },
     metricValue: {
-      fontSize: 29,
-      lineHeight: 34,
+      fontSize: isCompact ? 22 : 26,
+      lineHeight: isCompact ? 26 : 30,
       fontWeight: "800",
       color: theme.textPrimary,
-      letterSpacing: -0.6,
+      letterSpacing: -0.5,
       fontVariant: ["tabular-nums"],
       includeFontPadding: false,
     },
     metricSub: {
-      fontSize: 12,
+      fontSize: 11,
       fontWeight: "500",
       color: theme.textMuted,
     },
@@ -1875,29 +1913,37 @@ function createStyles(theme: AppTheme) {
     /* 2x2 Report Hazard Card */
     hazardCard: {
       backgroundColor: theme.surface,
-      borderRadius: 24,
+      borderRadius: 20,
       borderWidth: 1,
       borderColor: theme.border,
-      padding: 16,
-      gap: 12,
+      padding: isCompact ? 11 : 13,
+      gap: isTightStack ? 7 : 9,
       ...cardShadow,
     },
+    hazardHeaderRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+      minHeight: 20,
+    },
     hazardSectionTitle: {
-      fontSize: 13.5,
+      fontSize: 12.5,
       fontWeight: "800",
       color: theme.textPrimary,
       letterSpacing: -0.1,
       paddingHorizontal: 2,
+      flexShrink: 0,
     },
     toastPill: {
       flexDirection: "row",
       alignItems: "center",
-      justifyContent: "center",
-      gap: 7,
-      paddingHorizontal: 14,
-      paddingVertical: 9,
-      borderRadius: 12,
+      gap: 4,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+      borderRadius: 999,
       borderWidth: 1,
+      flexShrink: 1,
     },
     toastSuccess: {
       backgroundColor: theme.successBg,
@@ -1908,45 +1954,44 @@ function createStyles(theme: AppTheme) {
       borderColor: theme.warningBorder,
     },
     toastText: {
-      fontSize: 12.5,
+      fontSize: 10.5,
       fontWeight: "700",
       flexShrink: 1,
-      textAlign: "center",
     },
     hazardGrid: {
-      gap: 10,
+      gap: isTightStack ? 7 : 8,
     },
     hazardRow: {
       flexDirection: "row",
-      gap: 10,
+      gap: isTightStack ? 7 : 8,
     },
     hazardTile: {
       flex: 1,
-      minHeight: 94,
+      minHeight: hasAlert && isCompact ? 56 : isCompact ? 66 : 76,
       backgroundColor: isDark ? theme.surfaceMuted : "#F7F9FB",
-      borderRadius: 18,
+      borderRadius: 15,
       borderWidth: 1,
       borderColor: theme.border,
-      paddingHorizontal: 10,
-      paddingVertical: 14,
+      paddingHorizontal: 8,
+      paddingVertical: hasAlert && isCompact ? 6 : isCompact ? 8 : 10,
       alignItems: "center",
       justifyContent: "center",
-      gap: 9,
+      gap: hasAlert && isCompact ? 4 : 6,
     },
     hazardTilePressed: {
       opacity: 0.78,
       transform: [{ scale: 0.975 }],
     },
     hazardTileIcon: {
-      width: 44,
-      height: 44,
-      borderRadius: 22,
+      width: 34,
+      height: 34,
+      borderRadius: 17,
       alignItems: "center",
       justifyContent: "center",
     },
     hazardTileLabel: {
-      fontSize: 13.5,
-      lineHeight: 18,
+      fontSize: 12.5,
+      lineHeight: 16,
       fontWeight: "700",
       color: theme.textPrimary,
       textAlign: "center",
@@ -1954,23 +1999,22 @@ function createStyles(theme: AppTheme) {
 
     /* Stop Button */
     stopBtn: {
-      minHeight: 60,
+      minHeight: isCompact ? 50 : 54,
       borderRadius: 16,
       backgroundColor: theme.stopBtnBg,
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "center",
-      gap: 9,
-      paddingHorizontal: 24,
-      marginTop: 2,
+      gap: 8,
+      paddingHorizontal: 22,
       shadowColor: "#DC2626",
-      shadowOffset: { width: 0, height: 8 },
+      shadowOffset: { width: 0, height: 6 },
       shadowOpacity: isDark ? 0.4 : 0.22,
-      shadowRadius: 14,
+      shadowRadius: 12,
       elevation: 5,
     },
     stopBtnText: {
-      fontSize: 17,
+      fontSize: 16,
       fontWeight: "800",
       color: "#FFFFFF",
       letterSpacing: 0.2,

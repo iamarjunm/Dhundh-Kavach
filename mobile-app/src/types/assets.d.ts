@@ -1,4 +1,4 @@
-declare module "*.mp3" {
-  const src: number;
-  export default src;
+declare module "*.png" {
+  const value: number;
+  export default value;
 }

@@ -15,24 +15,26 @@ dhundh-kavach/
 │   ├── test-two-phone-sim.js   # Two-phone + control room Protocol v1.1 E2E test suite
 │   └── assets/audio/           # Pre-generated Amazon Polly MP3 voice clips & fallback tracks
 ├── mobile-app/                 # @dhundh-kavach/mobile-app (Expo SDK 58, production role=driver)
+│   ├── assets/logo.png         # App icon, splash & brand emblem
 │   └── src/
-│       ├── config/env.ts       # WSS_URL base URL, DEFAULT_LANG, fallback GPS position
+│       ├── config/env.ts       # WSS_URL base URL (+ LAN dev-host auto-discovery), DEFAULT_LANG
 │       ├── context/PreferencesContext.tsx  # AsyncStorage prefs (UI lang, voice lang, theme, onboarding)
 │       ├── i18n/translations.ts            # Independent English & Hindi UI copy
 │       ├── theme/theme.ts                  # Light (default) & Dark automotive palettes
 │       ├── services/           # wsClient, audioAlertService (expo-audio), backgroundLocationService
-│       ├── components/         # SettingsModal.tsx, SignalBars.tsx (4-bar GPS meter)
-│       └── screens/DriverHUD.tsx           # Standby & driving cockpit (+ OnboardingScreen)
+│       ├── components/         # SettingsModal.tsx, SignalBars.tsx, RoadAheadModal.tsx
+│       └── screens/DriverHUD.tsx           # Single-screen standby & cockpit (+ 2-step OnboardingScreen)
 └── web-dashboard/              # @dhundh-kavach/web-dashboard (Next.js, role=control + role=sim)
+    ├── public/logo.png         # Header brand badge & favicon
     └── src/
         ├── app/                # page.tsx, layout.tsx, globals.css, /voice/[...path]/route.ts
         ├── context/            # ThemeContext.tsx (dk_web_theme) & WebSocketContext.tsx
         └── components/
-            ├── DashboardShell.tsx
+            ├── DashboardShell.tsx          # 2-tab shell (Live Map default + Simulator)
             ├── SignalStrengthBars.tsx      # 4-bar link & telemetry freshness meter
             ├── DemoPhoneAlertModal.tsx     # Ephemeral role=driver ahead-hazard alert tester
-            ├── map/            # <LiveMapView /> (MapLibre GL + Light/Dark cartography + Amazon Location)
-            └── simulator/      # <ComparisonView /> & <HighwaySimulator />
+            ├── map/            # <LiveMapView /> (full-screen MapLibre GL + floating drawers + Amazon Location)
+            └── simulator/      # <HighwaySimulator /> (centered Car 1, zero-overlap, edge cases)
 ```
 
 ---
@@ -97,15 +99,16 @@ flowchart LR
 The mobile app is **production-only** — it contains no simulation buttons, virtual speed controls, or demo triggers.
 
 ### First-Launch Onboarding (`OnboardingScreen`)
-- Shown on initial launch (and replayable anytime from Settings).
-- Provides independent language pickers persisted in `AsyncStorage`:
-  - **App Text Language** (`English` | `हिन्दी`, default `en` — `dk_ui_lang_v1`) controls all UI labels and buttons.
-  - **Voice Alert Language** (`हिन्दी` | `English`, default `hi` — `dk_voice_lang_v1`) controls the `lang` query parameter and spoken voice alert clips.
+- 2-step, zero-scroll welcome guide shown on initial launch (and replayable anytime from Settings):
+  - **Step 1 (Overview)**: Brand logo, core value proposition, and 3 concise feature highlights with `Next` CTA.
+  - **Step 2 (Languages)**: Independent language pickers persisted in `AsyncStorage`:
+    - **App Text Language** (`English` | `हिन्दी`, default `en` — `dk_ui_lang_v1`) controls all UI labels and buttons.
+    - **Voice Alert Language** (`हिन्दी` | `English`, default `hi` — `dk_voice_lang_v1`) controls the `lang` query parameter and spoken voice alert clips.
 - Onboarding completion (`dk_onboarding_done_v1`) and theme preference (`dk_theme_mode_v1`, default `light`) are persisted alongside the anonymous UUID v4 driver `sid` (`dk_driver_sid_v1`).
 
 ### Header & Settings (`SettingsModal`)
-- **Icon-only top bar**: Audio Mute / Unmute toggle, Light / Dark Theme toggle (defaults to Light Mode), and Settings gear icon.
-- **Slide-up `SettingsModal`**: Appearance (`Light` / `Dark`), App Text Language, Voice Alert Language, Alert Sound switch, Replay Welcome Guide, Background Service status, and compact 4-bar GPS signal readout (plus queued hazard count when offline).
+- **Icon-only top bar**: Dhundh Kavach logo + brand/status dot on the left; Audio Mute / Unmute, Light / Dark Theme (defaults to Light Mode), and Settings gear icons on the right.
+- **Slide-up `SettingsModal`**: Appearance (`Light` / `Dark`), App Text Language, Voice Alert Language, Alert Sound switch, Replay Welcome Guide, Background Service status, compact 4-bar GPS signal readout, and active WebSocket server endpoint readout.
 
 ### Background Execution, Sensors & Telemetry Fallback
 - **`expo-location` + `expo-task-manager`**: continuous foreground and background GPS streaming (`ping` throttled by `config.pingIntervalMs` and `config.pingDistanceM`), dropping inaccurate (`acc > maxAccuracyM`) or stale (`> 10 s`) fixes automatically.
@@ -115,11 +118,12 @@ The mobile app is **production-only** — it contains no simulation buttons, vir
 - **Persisted anonymous identity**: UUID v4 `sid` stored in `AsyncStorage` (`dk_driver_sid_v1`) and reused across app restarts and reconnects.
 
 ### Standby & Active Driving Cockpit (`DriverHUD.tsx`)
-- **Start Driving**: unlocks `expo-audio` inside the tap handler, opens the `role=driver` WebSocket, waits for `connected`, sends an initial `ping`, starts GPS + accelerometer monitoring, and posts the sticky Android notification.
+- **Single-screen layout**: Fits cleanly within one phone screen with zero vertical scrolling across standby, active driving, fallback banners, and alert states.
+- **Start Driving**: unlocks `expo-audio` inside the tap handler, opens the `role=driver` WebSocket (auto-discovering the LAN dev host in Expo dev builds if `EXPO_PUBLIC_WSS_URL` is unset), waits for `connected`, sends an initial `ping`, starts GPS + accelerometer monitoring, and posts the sticky Android notification.
 - **Status Capsule & Fallback Banner**: pulsing **Background Protection Active** indicator (+ **Fog Mode** amber pill when `config.fogMode === true`), or a compact amber/rose fallback banner when offline or in weak/stale GPS mode.
 - **Hero Speedometer**: `msToKmh(speed)` (`km/h`) + heading.
 - **2-Column Telemetry Cards**:
-  - **Vehicles Ahead**: live count only (`hazards.vehiclesAhead` — never other drivers' coordinates).
+  - **Vehicles Ahead (Tappable)**: live anonymous count (`hazards.vehiclesAhead`) with nearest active hazard distance (`Nearest hazard Xm` or `Road clear ahead`). Tapping opens **`RoadAheadModal.tsx`**, a polar distance radar plotting every real active hazard at its relative bearing and distance while keeping other vehicles' coordinates anonymous per Protocol v1.1.
   - **GPS Signal / Visibility**: visual 4-bar GPS signal strength meter (`SignalBars.tsx`) with horizontal accuracy (`±Xm`) and localized quality label (`Strong` / `Good` / `Fair` / `Weak · Paused` / `Searching` / `Re-acquiring GPS`); displays `config.visibilityM` alongside the compact GPS bar pill when provided by the server.
 - **2×2 Report Hazard Cards**: sends `kind: "manual"` frames with `manualKind`:
   - **Accident** (`accident` → `hz_crash_*`)
@@ -142,7 +146,7 @@ The mobile app is **production-only** — it contains no simulation buttons, vir
 Built with **Next.js App Router**, **Tailwind CSS v4**, **`lucide-react`**, and **MapLibre GL JS**. Defaults to **Light Mode** with a **Dark Mode** toggle persisted in `localStorage` (`dk_web_theme`) that switches both **Tailwind `dark:*` styling** and **MapLibre GL Light/Dark cartography**.
 
 ### Top Navigation Bar (`DashboardShell.tsx`)
-- **Comparison / Live Map / Simulator** segmented tabs.
+- **Live Map / Simulator** 2-tab segmented control (`Live Map` default; `HighwaySimulator` stays mounted in the background so `Include Sim` streams live vehicles to the map).
 - **`Alert Phone`** button — opens `DemoPhoneAlertModal` (pulses when a live vehicle is present on the corridor).
 - **Sound On / Muted** icon toggle — unlocks browser audio and controls playback.
 - **Light / Dark Theme** icon toggle (`dk_web_theme`).
@@ -155,21 +159,17 @@ Built with **Next.js App Router**, **Tailwind CSS v4**, **`lucide-react`**, and 
   - **Live Voice Preview**: shows the calm Hindi & English caption from `getClipCaption()`, clip key (`hz_*_{distance}`), and a **`Test Audio`** button.
   - **Dispatch flow**: opens an ephemeral `role=driver` WebSocket (fresh UUID v4 `sid`, `lang=hi`, `pv=1`), waits for `connected`, sends a `ping` and `hazard` projected ahead of the first detected live vehicle (or the Yamuna Expressway corridor default if none is online), and closes cleanly with code `1000`.
 
-### Tab 1: Comparison (`ComparisonView.tsx` — `role=sim`)
-- Runs two synchronized 5-car scenarios at 90 km/h in 20 m dense fog, streaming 5 Hz `simTick` frames in `m/s` for both runs:
-  - **Without Dhundh Kavach (`run_no_app_01`)**: ignores `simAlerts`; drivers react only to visual sight distance → chain-reaction pile-up.
-  - **With Dhundh Kavach (`run_with_app_01`)**: feeds received `simAlerts` directly into the braking model → smooth deceleration, zero collisions (with offline fallback if WS is disconnected).
-- **Controls & Readouts**: `Run Synchronized Demo`, `Reset`, `Collisions Prevented`, `Stopping Distance Saved`, `Backend decision time` (`serverLatencyMs`), per-lane summary bars, and calm Hindi/English voice cue captions.
+### Tab 1: Full-Screen Live Map (`LiveMapView.tsx` — `role=control`)
+- **Edge-to-Edge Map Canvas**: Full-viewport MapLibre GL JS map connected to **Amazon Location Service** when `NEXT_PUBLIC_AMAZON_LOCATION_API_KEY` is configured (otherwise renders the Light/Dark vector corridor map synced with `dk_web_theme`), with `ResizeObserver`, native **Fullscreen** toggle, **Fog Overlay**, **Reset View**, and smart camera auto-focus on live deployed phones when `Include Sim` is off. Sends viewport `subscribe` frames clamped to `<= 0.95° × 0.95°` on pan/zoom and `hb` heartbeats every `240 s`.
+- **Floating Left Drawer (Corridor Feed)**: Collapsible glassmorphic panel with **`Include Sim`** toggle (defaults to `false`), Active Alerts & Hazards list, and anonymous vehicle rows (`#1`, `#2`, speed in km/h — never any `sid`).
+- **Floating Right Drawer (Activity Log)**: Collapsible human-readable `Activity Log` (`connected`, `subscribe`, `pong`, `error`, and `demo_alert` dispatches).
+- **Floating HUD Chips**: Top-left live counters (`Vehicles`, `Hazards`, `Alerts/60s`) + mode pill (`Live Only` / `Live + Sim`), bottom-center click-to-inspect popovers, bottom-left tile source chip, and bottom-right **Telemetry Freshness & 4-Bar Signal Pill** (`Telemetry Live` / `Stale Feed` / `Fallback · Reconnecting` / `Telemetry Offline`).
 
-### Tab 2: Live Map (`LiveMapView.tsx` — `role=control`)
-- **Left Sidebar**: Anonymous live counters (`Vehicles`, `Hazards`, `Alerts/60s`), **Include Sim** toggle (defaults to `false`), Active Hazards list, and anonymous vehicle rows (`#1`, `#2`, speed in km/h — never any `sid`).
-- **Center Stage**: MapLibre GL JS map connected to **Amazon Location Service** when `NEXT_PUBLIC_AMAZON_LOCATION_API_KEY` is configured (otherwise renders the Light/Dark vector corridor map synced with `dk_web_theme`). Sends viewport `subscribe` frames clamped to `<= 0.95° × 0.95°` on pan/zoom and `hb` heartbeats every `240 s`. Includes `Fog Overlay` toggle, `Reset View`, click-to-inspect popovers, a bottom-right **Telemetry Freshness & 4-Bar Signal Pill** (`Telemetry Live` / `Stale Feed` / `Fallback · Reconnecting` / `Telemetry Offline`), and a top-left cached snapshot indicator shown only while degraded with markers on screen.
-- **Right Sidebar**: Concise human-readable `Activity Log` (`connected`, `subscribe`, `pong`, `error`, and `demo_alert` dispatches).
-
-### Tab 3: Simulator (`HighwaySimulator.tsx` — `role=sim`)
-- 5-car convoy (`c01`–`c05`) on the Yamuna Expressway corridor streaming 5 Hz `simTick` frames (`run_convoy_01`).
-- **Buttons**: `Trigger Sudden Speed Drop (Car 1)` (`c01` 85 → 10 km/h brake event), `Trigger Test Crash (c01)` (sim-isolated unless backend sets `SIM_VISIBLE=true`), and `Reset`.
-- **Controls & Displays**: Inline `15m–150m` fog visibility slider, backward alert propagation highlights across `c02`–`c05`, `Backend decision time` (`serverLatencyMs`), calm Hindi/English caption banner, `/voice/{clipKey}.mp3` playback, and a 5-item `Recent Events` feed.
+### Tab 2: Highway Simulator (`HighwaySimulator.tsx` — `role=sim`)
+- Camera-centered 5-car convoy (`c02` ahead, `c01` centered at `54%` with scrolling dashed road stripes, `c03`–`c05` behind) streaming 5 Hz `simTick` frames (`run_convoy_01`).
+- **Directional V2V & Zero-Overlap Physics**: Leading vehicles ahead of `c01` (`c02`) never receive alerts and keep cruising (enforced in both `mock-ws-server.js` and the simulator physics), while trailing cars (`c03`–`c05`) decelerate cleanly with enforced minimum same-lane gap (`48m`) and cross-lane stagger (`36m`).
+- **Interactive Edge Cases**: **Sudden Brake** (2-stage `gpsConfirmed: false` → 1.4 s `gpsConfirmed: true`), **Test Crash** (`42 m/s²`), **Stopped Vehicle**, **Manual Hazard**, **Pothole Reject** (`180ms < 400ms` duration guard — zero false alarm), **Thick Fog (25m)** toggle, and **Reset**.
+- **Displays**: Inline `15m–150m` fog visibility slider, Car-1-relative distance axis (`-140m` to `+120m`), `Backend decision time` (`serverLatencyMs`), calm Hindi/English caption banner, `/voice/{clipKey}.mp3` playback, and a 5-item `Recent Events` feed.
 
 ---
 

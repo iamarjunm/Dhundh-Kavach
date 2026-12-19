@@ -19,6 +19,11 @@ export interface TranslationStrings {
     getStarted: string;
     langEnglish: string;
     langHindi: string;
+    next: string;
+    back: string;
+    stepOf: string;
+    chooseLanguagesTitle: string;
+    chooseLanguagesSubtitle: string;
   };
   status: {
     connected: string;
@@ -64,6 +69,23 @@ export interface TranslationStrings {
     protocolErrorTitle: string;
     queuedHazards: string;
     retryNow: string;
+    nearestHazardAt: string;
+    roadClearAhead: string;
+    tapToViewRadar: string;
+  };
+  radar: {
+    title: string;
+    close: string;
+    vehiclesAheadPill: string;
+    privacyNote: string;
+    noHazards: string;
+    noHazardsSub: string;
+    you: string;
+    aheadLabel: string;
+    reports: string;
+    confidence: string;
+    distance: string;
+    unknownBearing: string;
   };
   hazards: {
     reportHazard: string;
@@ -103,6 +125,7 @@ export interface TranslationStrings {
     standby: string;
     protocolVersion: string;
     gpsSignal: string;
+    serverEndpoint: string;
     close: string;
   };
 }
@@ -139,6 +162,12 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       getStarted: "Get Started",
       langEnglish: "English",
       langHindi: "हिन्दी",
+      next: "Next",
+      back: "Back",
+      stepOf: "Step",
+      chooseLanguagesTitle: "Choose Your Languages",
+      chooseLanguagesSubtitle:
+        "Pick separate languages for app text and calm spoken hazard alerts. You can change both anytime in Settings.",
     },
     status: {
       connected: "Connected",
@@ -187,6 +216,25 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       protocolErrorTitle: "Connection Blocked",
       queuedHazards: "queued",
       retryNow: "Retry",
+      nearestHazardAt: "Nearest hazard",
+      roadClearAhead: "Road clear ahead",
+      tapToViewRadar: "Tap for radar",
+    },
+    radar: {
+      title: "Road Ahead",
+      close: "Close",
+      vehiclesAheadPill: "vehicles ahead",
+      privacyNote:
+        "Anonymous by design — driver phones receive hazard locations and traffic counts only, never other vehicles' coordinates.",
+      noHazards: "No active hazards ahead",
+      noHazardsSub:
+        "Reported crashes, stalled vehicles, and hard brakes appear here in real time.",
+      you: "You",
+      aheadLabel: "AHEAD",
+      reports: "reports",
+      confidence: "confidence",
+      distance: "Distance",
+      unknownBearing: "Approximate bearing",
     },
     hazards: {
       reportHazard: "Report Hazard",
@@ -226,6 +274,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       standby: "Standby",
       protocolVersion: "Protocol v1",
       gpsSignal: "GPS Signal",
+      serverEndpoint: "Server",
       close: "Close",
     },
   },
@@ -260,6 +309,12 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       getStarted: "शुरू करें",
       langEnglish: "English",
       langHindi: "हिन्दी",
+      next: "आगे बढ़ें",
+      back: "पीछे",
+      stepOf: "चरण",
+      chooseLanguagesTitle: "अपनी भाषा चुनें",
+      chooseLanguagesSubtitle:
+        "ऐप के टेक्स्ट और शांत वॉइस अलर्ट के लिए अलग-अलग भाषा चुनें। आप इन्हें सेटिंग्स में कभी भी बदल सकते हैं।",
     },
     status: {
       connected: "जुड़ा हुआ",
@@ -308,6 +363,25 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       protocolErrorTitle: "कनेक्शन अवरुद्ध",
       queuedHazards: "कतार में",
       retryNow: "पुनः प्रयास",
+      nearestHazardAt: "नज़दीकी खतरा",
+      roadClearAhead: "आगे रास्ता साफ",
+      tapToViewRadar: "रडार देखें",
+    },
+    radar: {
+      title: "आगे का रास्ता",
+      close: "बंद करें",
+      vehiclesAheadPill: "वाहन आगे",
+      privacyNote:
+        "गोपनीयता सुरक्षित — फोन को केवल खतरों की लोकेशन और आगे वाहनों की संख्या मिलती है, अन्य वाहनों के निर्देशांक नहीं।",
+      noHazards: "आगे कोई सक्रिय खतरा नहीं",
+      noHazardsSub:
+        "दुर्घटना, खड़े वाहन और अचानक ब्रेक की सूचना यहाँ तुरंत दिखती है।",
+      you: "आप",
+      aheadLabel: "आगे",
+      reports: "रिपोर्ट",
+      confidence: "विश्वसनीयता",
+      distance: "दूरी",
+      unknownBearing: "अनुमानित दिशा",
     },
     hazards: {
       reportHazard: "खतरे की सूचना दें",
@@ -347,6 +421,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       standby: "तैयार",
       protocolVersion: "प्रोटोकॉल v1",
       gpsSignal: "जीपीएस सिग्नल",
+      serverEndpoint: "सर्वर",
       close: "बंद करें",
     },
   },

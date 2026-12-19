@@ -8,7 +8,13 @@ import {
   Car,
   CloudFog,
   Layers,
+  Maximize2,
+  Minimize2,
   Navigation,
+  PanelLeft,
+  PanelLeftClose,
+  PanelRight,
+  PanelRightClose,
   Radio,
   RotateCcw,
   X,
@@ -750,6 +756,17 @@ export function LiveMapView({
   );
   const [nowMs, setNowMs] = useState<number>(0);
 
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [fleetPanelOpen, setFleetPanelOpen] = useState<boolean>(true);
+  const [activityPanelOpen, setActivityPanelOpen] = useState<boolean>(true);
+
+  useEffect(() => {
+    if (window.innerWidth < 1024) {
+      setFleetPanelOpen(false);
+      setActivityPanelOpen(false);
+    }
+  }, []);
+
   const activeStatus: MapConnectionStatus = isExternallyManaged
     ? externalStatus
     : localStatus;
@@ -838,11 +855,24 @@ export function LiveMapView({
     return () => window.clearInterval(id);
   }, [hasSelectedHazard]);
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const vehicleMarkersRef = useRef<Map<number, VehicleMarkerRefs>>(new Map());
   const hazardMarkersRef = useRef<Map<string, HazardMarkerRefs>>(new Map());
   const milestoneMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const hasAutoFocusedRealVehicleRef = useRef<boolean>(false);
+  const prevIncludeSimRef = useRef<boolean>(activeIncludeSim);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(document.fullscreenElement === sectionRef.current);
+    };
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange);
+    };
+  }, []);
 
   const showFogRef = useRef(showFogOverlay);
   const tileModeRef = useRef(tileMode);
@@ -1221,14 +1251,72 @@ export function LiveMapView({
     };
   }, [handleSelectVehicle, vehicles]);
 
+  const handleToggleFullscreen = useCallback(async () => {
+    const el = sectionRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement === el) {
+        await document.exitFullscreen();
+      } else {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen rejection due to browser policy restrictions
+    }
+  }, []);
+
+  // Smart camera: focus real deployed vehicles when Live Only, or corridor when switching to Include Sim
+  useEffect(() => {
+    const prev = prevIncludeSimRef.current;
+    prevIncludeSimRef.current = activeIncludeSim;
+    const map = mapRef.current;
+
+    if (prev !== activeIncludeSim) {
+      hasAutoFocusedRealVehicleRef.current = false;
+      if (!prev && activeIncludeSim && map) {
+        map.flyTo({
+          center: CORRIDOR_CENTER,
+          zoom: CORRIDOR_DEFAULT_ZOOM,
+          duration: 600,
+        });
+      }
+      return;
+    }
+
+    if (
+      !activeIncludeSim &&
+      vehicles.length > 0 &&
+      map &&
+      !hasAutoFocusedRealVehicleRef.current
+    ) {
+      const first = vehicles[0];
+      hasAutoFocusedRealVehicleRef.current = true;
+      map.flyTo({
+        center: [first.lon, first.lat],
+        zoom: Math.max(map.getZoom(), 13),
+        duration: 650,
+      });
+    }
+  }, [activeIncludeSim, vehicles]);
+
   const handleRecenterCorridor = useCallback(() => {
-    if (!mapRef.current) return;
-    mapRef.current.flyTo({
+    const map = mapRef.current;
+    if (!map) return;
+    if (!activeIncludeSim && vehicles.length > 0) {
+      const first = vehicles[0];
+      map.flyTo({
+        center: [first.lon, first.lat],
+        zoom: 13.5,
+        duration: 600,
+      });
+      return;
+    }
+    map.flyTo({
       center: CORRIDOR_CENTER,
       zoom: CORRIDOR_DEFAULT_ZOOM,
       duration: 600,
     });
-  }, []);
+  }, [activeIncludeSim, vehicles]);
 
   // Keep a ref to sendSubscribeFrame so the MapLibre moveend handler stays stable
   const sendSubscribeRef = useRef(sendSubscribeFrame);
@@ -1262,8 +1350,16 @@ export function LiveMapView({
       ".maplibregl-ctrl-bottom-right"
     ) as HTMLElement | null;
     if (bottomRightCtrl) {
-      bottomRightCtrl.style.bottom = "38px";
+      bottomRightCtrl.style.bottom = "46px";
     }
+
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(() => {
+            map.resize();
+          })
+        : null;
+    resizeObserver?.observe(container);
 
     const mountLayers = () => {
       try {
@@ -1356,6 +1452,7 @@ export function LiveMapView({
     const hazardRegistry = hazardMarkersRef.current;
 
     return () => {
+      resizeObserver?.disconnect();
       if (moveendTimer !== null) {
         window.clearTimeout(moveendTimer);
       }
@@ -1510,232 +1607,104 @@ export function LiveMapView({
 
   return (
     <section
-      className="grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)_280px]"
-      aria-label="Dhundh Kavach Live Corridor Control Map"
+      ref={sectionRef}
+      className="relative h-full w-full min-h-[560px] overflow-hidden bg-[#eef2f6] dark:bg-[#080d18]"
+      aria-label="Dhundh Kavach Full-Screen Live Control Map"
     >
-      {/* LEFT SIDEBAR: Fleet counts, Sim toggle, Hazards & Anonymous Vehicles */}
-      <aside
-        className="flex max-h-[600px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition-colors dark:border-slate-800 dark:bg-[#101622] dark:shadow-none"
-        aria-label="Vehicles and Hazards Sidebar"
-      >
-        {/* 3-Stat Strip from fleet.counts */}
-        <div className="grid grid-cols-3 divide-x divide-slate-200 border-b border-slate-200 bg-slate-50/70 dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900/50">
-          <div className="px-2 py-2.5 text-center">
-            <span className="block font-mono text-base font-bold text-slate-900 dark:text-slate-50">
-              {counts.vehicles}
-            </span>
-            <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Vehicles
-            </span>
-          </div>
-          <div className="px-2 py-2.5 text-center">
-            <span
-              className={`block font-mono text-base font-bold ${
-                counts.hazards > 0
-                  ? "text-rose-600 dark:text-rose-400"
-                  : "text-slate-900 dark:text-slate-50"
-              }`}
-            >
-              {counts.hazards}
-            </span>
-            <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Hazards
-            </span>
-          </div>
-          <div className="px-2 py-2.5 text-center">
-            <span className="block font-mono text-base font-bold text-slate-900 dark:text-slate-50">
-              {counts.alertsLast60s}
-            </span>
-            <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Alerts/60s
-            </span>
-          </div>
-        </div>
+      {/* Full-Screen Edge-to-Edge MapLibre GL JS Canvas */}
+      <div ref={mapContainerRef} className={styles.mapCanvasHost} />
 
-        {/* Include Sim Toggle */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-3.5 py-2.5 dark:border-slate-800">
-          <div className="min-w-0">
-            <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
-              Include Sim
-            </span>
-            <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-              Show simulator traffic
-            </span>
-          </div>
+      {/* Translucent Fog Visibility Overlay */}
+      {showFogOverlay && <div className={styles.fogAtmosphere} />}
+
+      {/* Top-Left Floating HUD Bar */}
+      <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2">
+        <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200/85 bg-white/90 px-2.5 py-1.5 shadow-md backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88">
           <button
             type="button"
-            role="switch"
-            aria-checked={activeIncludeSim}
-            aria-label="Include simulated vehicles"
-            onClick={handleToggleIncludeSim}
-            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+            onClick={() => setFleetPanelOpen((prev) => !prev)}
+            aria-expanded={fleetPanelOpen}
+            aria-label={fleetPanelOpen ? "Collapse corridor feed drawer" : "Open corridor feed drawer"}
+            title={fleetPanelOpen ? "Hide Corridor Feed" : "Show Corridor Feed"}
+            className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg transition ${
+              fleetPanelOpen
+                ? "bg-sky-50 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300"
+                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+            }`}
+          >
+            {fleetPanelOpen ? (
+              <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <PanelLeft className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
+          <span
+            className="h-4 w-px bg-slate-200 dark:bg-slate-700"
+            aria-hidden="true"
+          />
+
+          <div className="flex items-center gap-3 px-0.5 text-[11px]">
+            <div className="flex items-baseline gap-1 whitespace-nowrap">
+              <span className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                {counts.vehicles}
+              </span>
+              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                Vehicles
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1 whitespace-nowrap">
+              <span
+                className={`font-mono text-xs font-bold tabular-nums ${
+                  counts.hazards > 0
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-slate-900 dark:text-slate-50"
+                }`}
+              >
+                {counts.hazards}
+              </span>
+              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                Hazards
+              </span>
+            </div>
+            <div className="hidden items-baseline gap-1 whitespace-nowrap sm:flex">
+              <span className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                {counts.alertsLast60s}
+              </span>
+              <span className="font-semibold text-slate-500 dark:text-slate-400">
+                Alerts/60s
+              </span>
+            </div>
+          </div>
+
+          <span
+            className="h-4 w-px bg-slate-200 dark:bg-slate-700"
+            aria-hidden="true"
+          />
+
+          <span
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide ${
               activeIncludeSim
-                ? "border-sky-600 bg-sky-600 dark:border-sky-500 dark:bg-sky-500"
-                : "border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800"
+                ? "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/35 dark:bg-sky-500/15 dark:text-sky-300"
+                : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
             }`}
           >
             <span
-              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform dark:bg-slate-50 ${
-                activeIncludeSim ? "translate-x-4" : "translate-x-0.5"
+              className={`h-1.5 w-1.5 rounded-full ${
+                activeIncludeSim
+                  ? "bg-sky-500 dark:bg-sky-400"
+                  : "bg-emerald-500 dark:bg-emerald-400"
               }`}
+              aria-hidden="true"
             />
-          </button>
+            {activeIncludeSim ? "Live + Sim" : "Live Only"}
+          </span>
         </div>
 
-        <div
-          className={`${styles.customScroll} flex flex-1 flex-col gap-3 overflow-y-auto p-3`}
-        >
-          {/* Active Hazards List */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between px-0.5">
-              <h2 className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                <AlertTriangle
-                  className="h-3.5 w-3.5 text-rose-500 dark:text-rose-400"
-                  aria-hidden="true"
-                />
-                <span>Active Hazards</span>
-              </h2>
-              <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                {hazards.length}
-              </span>
-            </div>
-            {hazards.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
-                No active hazards in view
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {hazards.map((hazard) => {
-                  const meta = getHazardMeta(hazard);
-                  const isSelected = hazard.hazardId === selectedHazardId;
-                  return (
-                    <button
-                      key={hazard.hazardId}
-                      type="button"
-                      onClick={() => handleSelectHazard(hazard, true)}
-                      className={`flex w-full cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2 text-left transition ${
-                        isSelected
-                          ? "border-rose-400 bg-rose-50/70 ring-1 ring-rose-200 dark:border-rose-500/70 dark:bg-rose-500/10 dark:ring-rose-500/30"
-                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700 dark:hover:bg-slate-800/80"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
-                            style={{ backgroundColor: meta.pinColor }}
-                          />
-                          <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-50">
-                            {meta.title}
-                          </span>
-                        </div>
-                        <span
-                          className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${meta.badgeClass}`}
-                        >
-                          {formatConfidencePercent(hazard.confidence)}%
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>
-                          {hazard.reports}{" "}
-                          {hazard.reports === 1 ? "report" : "reports"}
-                        </span>
-                        <span className="font-mono text-[10px]">
-                          {formatTimeIst(hazard.expiresAt)}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Anonymous Vehicles List */}
-          <div>
-            <div className="mb-1.5 flex items-center justify-between px-0.5">
-              <h2 className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                <Car
-                  className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400"
-                  aria-hidden="true"
-                />
-                <span>Vehicles</span>
-              </h2>
-              <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                {vehicles.length}
-              </span>
-            </div>
-            {vehicles.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
-                No vehicles in current viewport
-              </div>
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {vehicles.map((vehicle, idx) => {
-                  const isSelected = idx === selectedVehicleIdx;
-                  const hasHeading =
-                    vehicle.heading !== null &&
-                    Number.isFinite(vehicle.heading);
-                  return (
-                    <button
-                      key={`veh-${idx}-${vehicle.lat.toFixed(3)}-${vehicle.lon.toFixed(3)}`}
-                      type="button"
-                      onClick={() => handleSelectVehicle(idx, vehicle, true)}
-                      className={`flex w-full cursor-pointer items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
-                        isSelected
-                          ? "border-sky-500 bg-sky-50/70 ring-1 ring-sky-200 dark:border-sky-400/70 dark:bg-sky-500/10 dark:ring-sky-500/30"
-                          : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700 dark:hover:bg-slate-800/80"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-teal-700 text-white dark:bg-teal-600">
-                          {hasHeading ? (
-                            <Navigation
-                              className="h-3 w-3"
-                              fill="currentColor"
-                              aria-hidden="true"
-                              style={{
-                                transform: `rotate(${Math.round(vehicle.heading as number) - 45}deg)`,
-                              }}
-                            />
-                          ) : (
-                            <span className="h-2 w-2 rounded-full bg-white" />
-                          )}
-                        </span>
-                        <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-50">
-                          #{idx + 1}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                          {msToKmh(vehicle.speed)} km/h
-                        </span>
-                        <span className="w-8 text-right font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                          {hasHeading
-                            ? formatCardinalHeading(vehicle.heading as number)
-                            : "—"}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-      </aside>
-
-      {/* CENTER STAGE: MapLibre GL JS Map */}
-      <div className="relative flex min-h-[540px] max-h-[600px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[#eef2f6] shadow-xs transition-colors dark:border-slate-800 dark:bg-[#080d18] dark:shadow-none">
-        <div ref={mapContainerRef} className={styles.mapCanvasHost} />
-
-        {/* Translucent Fog Visibility Overlay */}
-        {showFogOverlay && <div className={styles.fogAtmosphere} />}
-
-        {/* Standalone Mode Floating WS Status Pill */}
+        {/* Standalone Mode Floating WS Status Chip */}
         {!isExternallyManaged && (
           <div
-            className="absolute top-3 left-3 z-10 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-xs backdrop-blur-sm dark:border-slate-700/80 dark:bg-[#101622]/90 dark:text-slate-200"
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-200/85 bg-white/90 px-3 py-2 text-xs font-semibold text-slate-700 shadow-md backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88 dark:text-slate-200"
             title={`WebSocket: ${effectiveWssUrl}`}
           >
             <Radio
@@ -1743,12 +1712,12 @@ export function LiveMapView({
               aria-hidden="true"
             />
             <span className={`h-2 w-2 rounded-full ${statusPill.dotClass}`} />
-            <span>WS: {statusPill.label}</span>
+            <span className="whitespace-nowrap">WS: {statusPill.label}</span>
             {statusPill.showReconnect && (
               <button
                 type="button"
                 onClick={handleManualReconnect}
-                className="ml-1 inline-flex cursor-pointer items-center gap-1 rounded-md bg-sky-600 px-2 py-0.5 text-[11px] font-bold text-white transition hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
+                className="ml-0.5 inline-flex cursor-pointer items-center gap-1 rounded-md bg-sky-600 px-2 py-0.5 text-[11px] font-bold text-white transition hover:bg-sky-700 dark:bg-sky-500 dark:hover:bg-sky-400"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 <span>Reconnect</span>
@@ -1756,192 +1725,408 @@ export function LiveMapView({
             )}
           </div>
         )}
+      </div>
 
-        {/* Cached Telemetry Snapshot Notice (only during fallback/offline with cached vehicles) */}
-        {showCachedSnapshot && (
-          <div
-            className={`pointer-events-none absolute left-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-amber-200/90 bg-amber-50/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-xs backdrop-blur-sm dark:border-amber-500/35 dark:bg-[#1a160c]/90 dark:text-amber-200 ${
-              isExternallyManaged ? "top-3" : "top-14"
-            }`}
-          >
+      {/* Top-Right Floating Map Toolbar */}
+      <div className="absolute top-3 right-3 z-20 inline-flex items-center gap-1 rounded-xl border border-slate-200/85 bg-white/90 p-1 shadow-md backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88">
+        <button
+          type="button"
+          onClick={() => setShowFogOverlay((prev) => !prev)}
+          aria-pressed={showFogOverlay}
+          aria-label={showFogOverlay ? "Hide fog overlay" : "Show fog overlay"}
+          title="Fog Overlay"
+          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition ${
+            showFogOverlay
+              ? "bg-sky-50 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300"
+              : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+          }`}
+        >
+          <CloudFog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden md:inline">Fog Overlay</span>
+        </button>
+
+        <span
+          className="h-4 w-px bg-slate-200 dark:bg-slate-700"
+          aria-hidden="true"
+        />
+
+        <button
+          type="button"
+          onClick={handleRecenterCorridor}
+          aria-label="Reset map view"
+          title="Reset View"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+        >
+          <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden xl:inline">Reset View</span>
+        </button>
+
+        <span
+          className="h-4 w-px bg-slate-200 dark:bg-slate-700"
+          aria-hidden="true"
+        />
+
+        <button
+          type="button"
+          onClick={() => setActivityPanelOpen((prev) => !prev)}
+          aria-expanded={activityPanelOpen}
+          aria-label={activityPanelOpen ? "Collapse activity log drawer" : "Open activity log drawer"}
+          title={activityPanelOpen ? "Hide Activity Log" : "Show Activity Log"}
+          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition ${
+            activityPanelOpen
+              ? "bg-sky-50 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300"
+              : "text-slate-700 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+          }`}
+        >
+          <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="hidden sm:inline">Activity</span>
+          <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none tabular-nums text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+            {activeLogs.length}
+          </span>
+          {activityPanelOpen ? (
+            <PanelRightClose className="hidden h-3.5 w-3.5 shrink-0 md:inline" aria-hidden="true" />
+          ) : (
+            <PanelRight className="hidden h-3.5 w-3.5 shrink-0 md:inline" aria-hidden="true" />
+          )}
+        </button>
+
+        <span
+          className="h-4 w-px bg-slate-200 dark:bg-slate-700"
+          aria-hidden="true"
+        />
+
+        <button
+          type="button"
+          onClick={handleToggleFullscreen}
+          aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-slate-50"
+        >
+          {isFullscreen ? (
+            <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      {/* Top-Center Transient Notice */}
+      {showCachedSnapshot && (
+        <div className="pointer-events-none absolute top-16 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-amber-200/90 bg-amber-50/95 px-3 py-1 text-[11px] font-semibold text-amber-800 shadow-md backdrop-blur-md dark:border-amber-500/35 dark:bg-[#1a160c]/90 dark:text-amber-200">
             <span
               className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400"
               aria-hidden="true"
             />
-            <span>Showing cached telemetry snapshot</span>
+            <span className="whitespace-nowrap">
+              Showing cached telemetry snapshot
+            </span>
           </div>
-        )}
-
-        {/* Top-Right Slim Floating Map Controls */}
-        <div className="absolute top-3 right-3 z-10 inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur-sm dark:border-slate-700/80 dark:bg-[#101622]/90">
-          <button
-            type="button"
-            onClick={() => setShowFogOverlay((prev) => !prev)}
-            aria-pressed={showFogOverlay}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-              showFogOverlay
-                ? "bg-sky-50 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300"
-                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-50"
-            }`}
-          >
-            <CloudFog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Fog Overlay</span>
-          </button>
-          <span
-            className="h-4 w-px bg-slate-200 dark:bg-slate-700"
-            aria-hidden="true"
-          />
-          <button
-            type="button"
-            onClick={handleRecenterCorridor}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 dark:hover:text-slate-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Reset View</span>
-          </button>
         </div>
+      )}
 
-        {/* Bottom-Left Compact Tile Source Chip */}
-        <div className="pointer-events-none absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white/95 px-3 py-1 text-[11px] font-semibold text-slate-700 shadow-xs backdrop-blur-sm dark:border-slate-700/80 dark:bg-[#101622]/90 dark:text-slate-200">
-          <Layers
-            className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400"
-            aria-hidden="true"
-          />
-          <span
-            className={`h-2 w-2 rounded-full ${
-              tileMode === "AWS_LIVE" ? "bg-sky-500" : "bg-amber-500"
-            }`}
-          />
-          <span>
-            {tileMode === "AWS_LIVE"
-              ? "Amazon Location"
-              : "Corridor Vector Map"}
-          </span>
-        </div>
-
-        {/* Bottom-Right Telemetry Signal Pill */}
-        <div
-          className={`absolute bottom-3 right-3 z-10 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-xs backdrop-blur-sm transition-colors ${telemetryPill.pillClass}`}
+      {/* Left Floating Drawer: Corridor Feed (Include Sim, Active Hazards & Vehicles) */}
+      {fleetPanelOpen && (
+        <aside
+          className="absolute top-16 left-3 bottom-14 z-15 flex w-[276px] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/85 bg-white/90 shadow-lg backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88"
+          aria-label="Corridor Feed Drawer"
         >
-          <SignalStrengthBars
-            bars={effectiveSignalBars}
-            size="sm"
-            label={telemetryPill.label}
-          />
-          <span className="whitespace-nowrap tabular-nums">
-            {telemetryPill.label}
-          </span>
-          {effectiveTelemetryHealth === "offline" && (
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-3.5 py-2.5 dark:border-slate-800/80">
+            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+              Corridor Feed
+            </h2>
             <button
               type="button"
-              onClick={handleManualReconnect}
-              className="ml-0.5 cursor-pointer rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
+              onClick={() => setFleetPanelOpen(false)}
+              aria-label="Collapse corridor feed drawer"
+              className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             >
-              Retry
+              <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-          )}
-        </div>
+          </div>
 
-        {/* Floating Hazard Inspector Popover */}
-        {selectedHazard && (() => {
-          const meta = getHazardMeta(selectedHazard);
-          return (
-            <div
-              role="dialog"
-              aria-label={`Hazard details for ${meta.title}`}
-              className="absolute bottom-12 left-3 z-20 w-[290px] max-w-[calc(100%-1.5rem)] rounded-2xl border border-slate-200 bg-white/95 p-3.5 text-slate-900 shadow-md backdrop-blur-md dark:border-slate-700 dark:bg-[#101622]/95 dark:text-slate-50 dark:shadow-2xl"
+          {/* Include Sim Toggle */}
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-3.5 py-2.5 dark:border-slate-800/80">
+            <div className="min-w-0 pr-2">
+              <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Include Sim
+              </span>
+              <span className="block text-[10px] text-slate-500 dark:text-slate-400">
+                {activeIncludeSim
+                  ? "Showing simulated + live cars"
+                  : "Real deployed phones only"}
+              </span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={activeIncludeSim}
+              aria-label="Include simulated vehicles"
+              onClick={handleToggleIncludeSim}
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
+                activeIncludeSim
+                  ? "border-sky-600 bg-sky-600 dark:border-sky-500 dark:bg-sky-500"
+                  : "border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800"
+              }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform dark:bg-slate-50 ${
+                  activeIncludeSim ? "translate-x-4" : "translate-x-0.5"
+                }`}
+              />
+            </button>
+          </div>
+
+          <div
+            className={`${styles.customScroll} flex flex-1 flex-col gap-3 overflow-y-auto p-3`}
+          >
+            {/* Active Alerts & Hazards List */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between px-0.5">
+                <h3 className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <AlertTriangle
-                    className="h-4 w-4 shrink-0"
-                    style={{ color: meta.pinColor }}
+                    className="h-3.5 w-3.5 text-rose-500 dark:text-rose-400"
                     aria-hidden="true"
                   />
-                  <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-50">
-                    {meta.title}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleSelectHazard(null)}
-                  aria-label="Close hazard details"
-                  className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
-                </button>
+                  <span>Active Alerts &amp; Hazards</span>
+                </h3>
+                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {hazards.length}
+                </span>
               </div>
-
-              <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs dark:bg-slate-900/70 dark:ring-1 dark:ring-slate-800/80">
-                <div>
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    Confidence
-                  </span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-slate-50">
-                    {formatConfidencePercent(selectedHazard.confidence)}%
-                  </span>
+              {hazards.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
+                  No active hazards in view
                 </div>
-                <div>
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    Reports
-                  </span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-slate-50">
-                    {selectedHazard.reports}
-                  </span>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {hazards.map((hazard) => {
+                    const meta = getHazardMeta(hazard);
+                    const isSelected = hazard.hazardId === selectedHazardId;
+                    return (
+                      <button
+                        key={hazard.hazardId}
+                        type="button"
+                        onClick={() => handleSelectHazard(hazard, true)}
+                        className={`flex w-full cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2 text-left transition ${
+                          isSelected
+                            ? "border-rose-400 bg-rose-50/80 ring-1 ring-rose-200 dark:border-rose-500/70 dark:bg-rose-500/15 dark:ring-rose-500/30"
+                            : "border-slate-200/80 bg-white/80 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700 dark:hover:bg-slate-800/80"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="h-2.5 w-2.5 shrink-0 rounded-full"
+                              style={{ backgroundColor: meta.pinColor }}
+                            />
+                            <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-50">
+                              {meta.title}
+                            </span>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${meta.badgeClass}`}
+                          >
+                            {formatConfidencePercent(hazard.confidence)}%
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>
+                            {hazard.reports}{" "}
+                            {hazard.reports === 1 ? "report" : "reports"}
+                          </span>
+                          <span className="font-mono text-[10px] tabular-nums">
+                            {formatTimeIst(hazard.expiresAt)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
-                <div>
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    Expires
-                  </span>
-                  <span className="font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-50">
-                    {formatExpiryRemaining(selectedHazard.expiresAt, nowMs)}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                    Position
-                  </span>
-                  <span className="font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-50">
-                    {selectedHazard.lat.toFixed(4)}, {selectedHazard.lon.toFixed(4)}
-                  </span>
-                </div>
-              </div>
+              )}
             </div>
-          );
-        })()}
 
-        {/* Floating Anonymous Vehicle Inspector Popover */}
-        {!selectedHazard && selectedVehicle && selectedVehicleIdx !== null && (
+            {/* Anonymous Vehicles List */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between px-0.5">
+                <h3 className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  <Car
+                    className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400"
+                    aria-hidden="true"
+                  />
+                  <span>Anonymous Vehicles</span>
+                </h3>
+                <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  {vehicles.length}
+                </span>
+              </div>
+              {vehicles.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-3 py-2.5 text-center text-[11px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
+                  No vehicles in current viewport
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {vehicles.map((vehicle, idx) => {
+                    const isSelected = idx === selectedVehicleIdx;
+                    const hasHeading =
+                      vehicle.heading !== null &&
+                      Number.isFinite(vehicle.heading);
+                    return (
+                      <button
+                        key={`veh-${idx}-${vehicle.lat.toFixed(3)}-${vehicle.lon.toFixed(3)}`}
+                        type="button"
+                        onClick={() => handleSelectVehicle(idx, vehicle, true)}
+                        className={`flex w-full cursor-pointer items-center justify-between rounded-xl border px-3 py-2 text-left transition ${
+                          isSelected
+                            ? "border-sky-500 bg-sky-50/80 ring-1 ring-sky-200 dark:border-sky-400/70 dark:bg-sky-500/15 dark:ring-sky-500/30"
+                            : "border-slate-200/80 bg-white/80 hover:border-slate-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900/60 dark:hover:border-slate-700 dark:hover:bg-slate-800/80"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-teal-700 text-white dark:bg-teal-600">
+                            {hasHeading ? (
+                              <Navigation
+                                className="h-3 w-3"
+                                fill="currentColor"
+                                aria-hidden="true"
+                                style={{
+                                  transform: `rotate(${Math.round(vehicle.heading as number) - 45}deg)`,
+                                }}
+                              />
+                            ) : (
+                              <span className="h-2 w-2 rounded-full bg-white" />
+                            )}
+                          </span>
+                          <span className="font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                            #{idx + 1}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200">
+                            {msToKmh(vehicle.speed)} km/h
+                          </span>
+                          <span className="w-8 text-right font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                            {hasHeading
+                              ? formatCardinalHeading(vehicle.heading as number)
+                              : "—"}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+      )}
+
+      {/* Right Floating Activity Log Drawer (bottom-36 clears MapLibre zoom +/- & telemetry pill) */}
+      {activityPanelOpen && (
+        <aside
+          className="absolute top-16 right-3 bottom-36 z-15 flex w-[276px] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/85 bg-white/90 shadow-lg backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88"
+          aria-label="Activity Log Drawer"
+        >
+          <div className="flex items-center justify-between border-b border-slate-200/80 px-3.5 py-2.5 dark:border-slate-800/80">
+            <div className="flex min-w-0 items-center gap-2">
+              <Activity
+                className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+                aria-hidden="true"
+              />
+              <h2 className="truncate text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
+                Activity Log
+              </h2>
+              {hazards.length > 0 && (
+                <span className="shrink-0 rounded-full border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+                  {hazards.length}
+                </span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="rounded-full bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                {activeLogs.length}
+              </span>
+              <button
+                type="button"
+                onClick={() => setActivityPanelOpen(false)}
+                aria-label="Collapse activity log drawer"
+                className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              >
+                <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`${styles.customScroll} flex flex-1 flex-col gap-2 overflow-y-auto p-3`}
+          >
+            {activeLogs.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
+                Waiting for corridor activity…
+              </div>
+            ) : (
+              activeLogs.map((entry) => {
+                const accent = getLogAccent(entry);
+                return (
+                  <article
+                    key={entry.id}
+                    className={`flex flex-col gap-1 rounded-xl border px-3 py-2.5 text-xs ${
+                      accent.isAlert
+                        ? "border-rose-200/80 bg-rose-50/50 dark:border-rose-500/30 dark:bg-rose-500/10"
+                        : "border-slate-100 bg-slate-50/70 dark:border-slate-800/90 dark:bg-slate-900/50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span
+                          className={`h-1.5 w-1.5 shrink-0 rounded-full ${accent.dotClass}`}
+                        />
+                        <span
+                          className={`truncate text-xs font-semibold ${accent.titleClass}`}
+                        >
+                          {entry.title}
+                        </span>
+                      </div>
+                      <span className="shrink-0 font-mono text-[10px] tabular-nums text-slate-400 dark:text-slate-500">
+                        {formatTimeIst(entry.timestamp)}
+                      </span>
+                    </div>
+
+                    <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                      {entry.summary}
+                    </p>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </aside>
+      )}
+
+      {/* Bottom-Center Floating Hazard Inspector Popover */}
+      {selectedHazard && (() => {
+        const meta = getHazardMeta(selectedHazard);
+        return (
           <div
             role="dialog"
-            aria-label={`Details for vehicle #${selectedVehicleIdx + 1}`}
-            className="absolute bottom-12 left-3 z-20 w-[280px] max-w-[calc(100%-1.5rem)] rounded-2xl border border-slate-200 bg-white/95 p-3.5 text-slate-900 shadow-md backdrop-blur-md dark:border-slate-700 dark:bg-[#101622]/95 dark:text-slate-50 dark:shadow-2xl"
+            aria-label={`Hazard details for ${meta.title}`}
+            className="absolute bottom-4 left-1/2 z-20 w-[296px] max-w-[calc(100%-1.5rem)] -translate-x-1/2 rounded-2xl border border-slate-200/90 bg-white/95 p-3.5 text-slate-900 shadow-xl backdrop-blur-md dark:border-slate-700/85 dark:bg-[#0d1422]/95 dark:text-slate-50 dark:shadow-2xl"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-teal-700 text-white dark:bg-teal-600">
-                  {selectedVehicle.heading !== null &&
-                  Number.isFinite(selectedVehicle.heading) ? (
-                    <Navigation
-                      className="h-3 w-3"
-                      fill="currentColor"
-                      aria-hidden="true"
-                      style={{
-                        transform: `rotate(${Math.round(selectedVehicle.heading) - 45}deg)`,
-                      }}
-                    />
-                  ) : (
-                    <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                  )}
-                </span>
-                <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-50">
-                  Vehicle #{selectedVehicleIdx + 1}
+                <AlertTriangle
+                  className="h-4 w-4 shrink-0"
+                  style={{ color: meta.pinColor }}
+                  aria-hidden="true"
+                />
+                <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-50">
+                  {meta.title}
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => handleSelectVehicle(null, null)}
-                aria-label="Close vehicle details"
+                onClick={() => handleSelectHazard(null)}
+                aria-label="Close hazard details"
                 className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1951,106 +2136,152 @@ export function LiveMapView({
             <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs dark:bg-slate-900/70 dark:ring-1 dark:ring-slate-800/80">
               <div>
                 <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                  Speed
+                  Confidence
                 </span>
-                <span className="font-mono font-bold text-slate-900 dark:text-slate-50">
-                  {msToKmh(selectedVehicle.speed)} km/h
+                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                  {formatConfidencePercent(selectedHazard.confidence)}%
                 </span>
               </div>
               <div>
                 <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                  Heading
+                  Reports
                 </span>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-50">
-                  {selectedVehicle.heading !== null &&
-                  Number.isFinite(selectedVehicle.heading)
-                    ? `${Math.round(selectedVehicle.heading)}° ${formatCardinalHeading(selectedVehicle.heading)}`
-                    : "—"}
+                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                  {selectedHazard.reports}
                 </span>
               </div>
-              <div className="col-span-2">
+              <div>
                 <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                  Coordinates
+                  Expires
                 </span>
-                <span className="font-mono text-[11px] font-semibold text-slate-900 dark:text-slate-50">
-                  {selectedVehicle.lat.toFixed(5)},{" "}
-                  {selectedVehicle.lon.toFixed(5)}
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                  {formatExpiryRemaining(selectedHazard.expiresAt, nowMs)}
+                </span>
+              </div>
+              <div>
+                <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                  Position
+                </span>
+                <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                  {selectedHazard.lat.toFixed(4)}, {selectedHazard.lon.toFixed(4)}
                 </span>
               </div>
             </div>
           </div>
-        )}
+        );
+      })()}
+
+      {/* Bottom-Center Floating Anonymous Vehicle Inspector Popover */}
+      {!selectedHazard && selectedVehicle && selectedVehicleIdx !== null && (
+        <div
+          role="dialog"
+          aria-label={`Details for vehicle #${selectedVehicleIdx + 1}`}
+          className="absolute bottom-4 left-1/2 z-20 w-[290px] max-w-[calc(100%-1.5rem)] -translate-x-1/2 rounded-2xl border border-slate-200/90 bg-white/95 p-3.5 text-slate-900 shadow-xl backdrop-blur-md dark:border-slate-700/85 dark:bg-[#0d1422]/95 dark:text-slate-50 dark:shadow-2xl"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-teal-700 text-white dark:bg-teal-600">
+                {selectedVehicle.heading !== null &&
+                Number.isFinite(selectedVehicle.heading) ? (
+                  <Navigation
+                    className="h-3 w-3"
+                    fill="currentColor"
+                    aria-hidden="true"
+                    style={{
+                      transform: `rotate(${Math.round(selectedVehicle.heading) - 45}deg)`,
+                    }}
+                  />
+                ) : (
+                  <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                )}
+              </span>
+              <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                Vehicle #{selectedVehicleIdx + 1}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectVehicle(null, null)}
+              aria-label="Close vehicle details"
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-2.5 text-xs dark:bg-slate-900/70 dark:ring-1 dark:ring-slate-800/80">
+            <div>
+              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                Speed
+              </span>
+              <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-50">
+                {msToKmh(selectedVehicle.speed)} km/h
+              </span>
+            </div>
+            <div>
+              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                Heading
+              </span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                {selectedVehicle.heading !== null &&
+                Number.isFinite(selectedVehicle.heading)
+                  ? `${Math.round(selectedVehicle.heading)}° ${formatCardinalHeading(selectedVehicle.heading)}`
+                  : "—"}
+              </span>
+            </div>
+            <div className="col-span-2">
+              <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                Coordinates
+              </span>
+              <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-900 dark:text-slate-50">
+                {selectedVehicle.lat.toFixed(5)},{" "}
+                {selectedVehicle.lon.toFixed(5)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bottom-Left Compact Tile Source Chip */}
+      <div className="pointer-events-none absolute bottom-3 left-3 z-10 inline-flex items-center gap-2 rounded-full border border-slate-200/85 bg-white/90 px-3 py-1 text-[11px] font-semibold text-slate-700 shadow-md backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88 dark:text-slate-200">
+        <Layers
+          className="h-3.5 w-3.5 shrink-0 text-slate-500 dark:text-slate-400"
+          aria-hidden="true"
+        />
+        <span
+          className={`h-2 w-2 rounded-full ${
+            tileMode === "AWS_LIVE" ? "bg-sky-500" : "bg-amber-500"
+          }`}
+        />
+        <span className="whitespace-nowrap">
+          {tileMode === "AWS_LIVE"
+            ? "Amazon Location"
+            : "Corridor Vector Map"}
+        </span>
       </div>
 
-      {/* RIGHT SIDEBAR: Concise Activity Log (no raw JSON dumps) */}
-      <aside
-        className="flex max-h-[600px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs transition-colors dark:border-slate-800 dark:bg-[#101622] dark:shadow-none"
-        aria-label="Activity Log Sidebar"
+      {/* Bottom-Right Telemetry Signal Pill */}
+      <div
+        className={`absolute bottom-3 right-3 z-10 inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-md backdrop-blur-md transition-colors ${telemetryPill.pillClass}`}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
-          <div className="flex items-center gap-2">
-            <Activity
-              className="h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400"
-              aria-hidden="true"
-            />
-            <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-50">
-              Activity Log
-            </h2>
-            {hazards.length > 0 && (
-              <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
-                {hazards.length} hazard{hazards.length === 1 ? "" : "s"}
-              </span>
-            )}
-          </div>
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-            {activeLogs.length}
-          </span>
-        </div>
-
-        <div
-          className={`${styles.customScroll} flex flex-1 flex-col gap-2 overflow-y-auto p-3`}
-        >
-          {activeLogs.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 p-4 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-400">
-              Waiting for corridor activity…
-            </div>
-          ) : (
-            activeLogs.map((entry) => {
-              const accent = getLogAccent(entry);
-              return (
-                <article
-                  key={entry.id}
-                  className={`flex flex-col gap-1 rounded-xl border px-3 py-2.5 text-xs ${
-                    accent.isAlert
-                      ? "border-rose-200/80 bg-rose-50/40 dark:border-rose-500/30 dark:bg-rose-500/10"
-                      : "border-slate-100 bg-slate-50/60 dark:border-slate-800/90 dark:bg-slate-900/50"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${accent.dotClass}`}
-                      />
-                      <span
-                        className={`truncate text-xs font-semibold ${accent.titleClass}`}
-                      >
-                        {entry.title}
-                      </span>
-                    </div>
-                    <span className="shrink-0 font-mono text-[10px] text-slate-400 dark:text-slate-500">
-                      {formatTimeIst(entry.timestamp)}
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
-                    {entry.summary}
-                  </p>
-                </article>
-              );
-            })
-          )}
-        </div>
-      </aside>
+        <SignalStrengthBars
+          bars={effectiveSignalBars}
+          size="sm"
+          label={telemetryPill.label}
+        />
+        <span className="whitespace-nowrap tabular-nums">
+          {telemetryPill.label}
+        </span>
+        {effectiveTelemetryHealth === "offline" && (
+          <button
+            type="button"
+            onClick={handleManualReconnect}
+            className="ml-0.5 cursor-pointer rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white transition hover:bg-rose-700 dark:bg-rose-500 dark:hover:bg-rose-400"
+          >
+            Retry
+          </button>
+        )}
+      </div>
     </section>
   );
 }

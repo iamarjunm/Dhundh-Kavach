@@ -71,6 +71,10 @@ function bearingDeg(lat1, lon1, lat2, lon2) {
   return Number(((toDeg(Math.atan2(y, x)) + 360) % 360).toFixed(1));
 }
 
+function angularDiffDeg(a, b) {
+  return Math.abs(((((a - b) % 360) + 540) % 360) - 180);
+}
+
 function getDistanceBucket(distanceM) {
   if (distanceM <= 200) return 150;
   if (distanceM <= 350) return 300;
@@ -617,6 +621,21 @@ wss.on("connection", (ws, req) => {
         for (const v of vehicles) {
           if (v.vid === origin.vid) continue;
           const dist = Math.round(haversineM(v.lat, v.lon, origin.lat, origin.lon));
+          if (
+            typeof v.heading === "number" &&
+            typeof origin.heading === "number" &&
+            angularDiffDeg(v.heading, origin.heading) > serverConfig.headingToleranceDeg
+          ) {
+            continue;
+          }
+          const toOriginBearing = bearingDeg(v.lat, v.lon, origin.lat, origin.lon);
+          if (
+            dist > 2 &&
+            typeof v.heading === "number" &&
+            angularDiffDeg(v.heading, toOriginBearing) > 75
+          ) {
+            continue;
+          }
           if (dist <= serverConfig.alertRadiusM) {
             const bucket = getDistanceBucket(dist);
             const entry = {

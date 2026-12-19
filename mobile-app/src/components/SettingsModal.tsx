@@ -13,6 +13,7 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { DriverLanguage } from "@dhundh-kavach/shared";
+import { WSS_URL } from "../config/env";
 import { usePreferences } from "../context/PreferencesContext";
 import type { UiLanguage } from "../i18n/translations";
 import { SignalBars } from "./SignalBars";
@@ -458,6 +459,22 @@ export function SettingsModal({
                   </Text>
                 </View>
 
+                <View style={styles.footerItem}>
+                  <Ionicons
+                    name="server-outline"
+                    size={12}
+                    color={theme.textMuted}
+                  />
+                  <Text
+                    style={styles.serverEndpointText}
+                    numberOfLines={1}
+                    ellipsizeMode="middle"
+                  >
+                    {t.settings.serverEndpoint}:{" "}
+                    <Text style={styles.footerTextStrong}>{WSS_URL}</Text>
+                  </Text>
+                </View>
+
                 {serviceState.queuedHazardsCount > 0 && (
                   <View style={styles.queuedChip}>
                     <Ionicons
@@ -674,12 +691,15 @@ function createStyles(theme: AppTheme) {
     },
     statusFooterLeft: {
       gap: 4,
+      flex: 1,
+      minWidth: 0,
       flexShrink: 1,
     },
     footerItem: {
       flexDirection: "row",
       alignItems: "center",
       gap: 7,
+      minWidth: 0,
     },
     footerDot: {
       width: 7,
@@ -688,6 +708,11 @@ function createStyles(theme: AppTheme) {
     },
     footerText: {
       fontSize: 12,
+      color: theme.textSecondary,
+    },
+    serverEndpointText: {
+      flex: 1,
+      fontSize: 11.5,
       color: theme.textSecondary,
     },
     footerTextStrong: {
