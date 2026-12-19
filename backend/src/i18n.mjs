@@ -22,10 +22,10 @@ export const DISTANCE_BUCKETS = [50, 100, 150, 200, 250, 300, 400, 500, 600, 700
 // every distance was the real flaw: "slow down" is right at 900 m and far too
 // weak at 50 m, where only maximum in-lane braking will do anything.
 //
-// Below this, there is not enough time to say why before the driver arrives.
-// At 50 m and 85 km/h the hazard is 2.1 seconds away and the cause clause
-// alone takes longer than that, so distance and action are all that fit.
-export const CAUSE_DROPPED_AT_OR_BELOW = 100;
+// Every line carries all three parts: how far, what to do, what it is. At the
+// closest bucket the clip runs slightly past the time the hazard takes to
+// arrive at 85 km/h; the driver is already braking on the first two words, and
+// at 50 m the collision is not avoidable in any wording.
 
 /** Which rung of the instruction ladder a distance earns. */
 export function actionFor(bucket) {
@@ -61,8 +61,8 @@ export const LANGUAGES = {
       ease:     'गति कम करें',
       now:      'अभी गति कम करें',
       hard:     'तेज़ी से गति कम करें, लेन में रहें',
-      full:     'ज़ोर से ब्रेक, लेन में रहें',
-      critical: 'ब्रेक'
+      full:     'ज़ोर से ब्रेक लगाएँ, लेन में रहें',
+      critical: 'ब्रेक लगाएँ'
     },
     cause: {
       brake:   'आगे गाड़ियाँ धीमी हैं',
@@ -98,7 +98,7 @@ export const LANGUAGES = {
       now:      'reduce speed now',
       hard:     'slow down hard, stay in lane',
       full:     'brake firmly, stay in lane',
-      critical: 'brake'
+      critical: 'apply brake'
     },
     cause: {
       brake:   'traffic slowing ahead',
@@ -178,7 +178,7 @@ export function clausesFor(lang, family, bucket) {
     const u = L.urgent[family] ?? L.generic;
     return u ? [u] : null;
   }
-  return bucket <= CAUSE_DROPPED_AT_OR_BELOW ? [d, a] : [d, a, c];
+  return [d, a, c];
 }
 
 export function clipKey(family, bucket) {
