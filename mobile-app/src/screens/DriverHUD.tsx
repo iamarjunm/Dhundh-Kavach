@@ -189,6 +189,7 @@ export function DriverHUD(): React.JSX.Element {
       setAudioState(nextAudio);
     });
     const unsubAlert = backgroundLocationService.onAlert((alert) => {
+      backgroundLocationService.recordAlertPlayed(alert);
       setActiveAlert((prev) => {
         if (!prev || prev.hazardId === alert.hazardId) return alert;
         return URGENCY_RANK[alert.urgency] >= URGENCY_RANK[prev.urgency]
@@ -408,14 +409,21 @@ export function DriverHUD(): React.JSX.Element {
     serviceState.connectionState === "RECONNECTING";
   const canRetryConnection = serviceState.lastCloseCode !== 4400;
 
+  const aheadVehicles = serviceState.traffic.filter((v) => v.ahead);
+  const nearestVehicleAheadM =
+    aheadVehicles.length > 0
+      ? Math.round(Math.min(...aheadVehicles.map((v) => v.distanceM)))
+      : null;
   const nearestHazardM =
     serviceState.hazards.length > 0
       ? Math.round(Math.min(...serviceState.hazards.map((h) => h.distanceM)))
       : null;
   const vehiclesAheadSubtitle =
-    nearestHazardM !== null
-      ? `${t.driving.nearestHazardAt} ${nearestHazardM}${t.driving.metersUnit}`
-      : t.driving.roadClearAhead;
+    nearestVehicleAheadM !== null
+      ? `${t.driving.nearestVehicleAt} ${nearestVehicleAheadM}${t.driving.metersUnit}`
+      : nearestHazardM !== null
+        ? `${t.driving.nearestHazardAt} ${nearestHazardM}${t.driving.metersUnit}`
+        : t.driving.roadClearAhead;
 
   const capsuleMeta =
     telemetryMode === "live"
@@ -547,6 +555,12 @@ export function DriverHUD(): React.JSX.Element {
     const isCritical = activeAlert.urgency === "critical";
     const isAdvisory = activeAlert.urgency === "advisory";
 
+    const hasPhysicsChips =
+      activeAlert.advisedSpeedKmh !== undefined ||
+      activeAlert.timeToHazardS !== undefined ||
+      activeAlert.cornerLimited === true ||
+      activeAlert.onCurve === true;
+
     const bannerContent = (
       <>
         <View style={styles.alertHeaderRow}>
@@ -579,6 +593,43 @@ export function DriverHUD(): React.JSX.Element {
             </Text>
           )}
         </View>
+
+        {hasPhysicsChips && (
+          <View style={styles.alertPhysicsRow}>
+            {activeAlert.advisedSpeedKmh !== undefined && (
+              <View style={styles.alertPhysicsChip}>
+                <Ionicons name="speedometer-outline" size={11} color="#FFFFFF" />
+                <Text style={styles.alertPhysicsText} numberOfLines={1}>
+                  {t.alert.easeTo} {Math.round(activeAlert.advisedSpeedKmh)}{" "}
+                  {t.driving.kmh}
+                </Text>
+              </View>
+            )}
+            {activeAlert.timeToHazardS !== undefined && (
+              <View style={styles.alertPhysicsChip}>
+                <Ionicons name="timer-outline" size={11} color="#FFFFFF" />
+                <Text style={styles.alertPhysicsText} numberOfLines={1}>
+                  {activeAlert.timeToHazardS.toFixed(1)}s
+                </Text>
+              </View>
+            )}
+            {activeAlert.cornerLimited ? (
+              <View style={styles.alertCurveLimitedChip}>
+                <Ionicons name="warning-outline" size={11} color="#FEF3C7" />
+                <Text style={styles.alertCurveLimitedText} numberOfLines={1}>
+                  {t.alert.cornerLimited}
+                </Text>
+              </View>
+            ) : activeAlert.onCurve ? (
+              <View style={styles.alertPhysicsChip}>
+                <Ionicons name="git-branch-outline" size={11} color="#FFFFFF" />
+                <Text style={styles.alertPhysicsText} numberOfLines={1}>
+                  {t.alert.curveWarning}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        )}
 
         <View style={styles.alertFooterRow}>
           <View style={styles.alertMetaChip}>
@@ -1499,6 +1550,45 @@ function createStyles(
       lineHeight: 16,
       fontWeight: "500",
       color: "rgba(255, 255, 255, 0.82)",
+    },
+    alertPhysicsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: 5,
+    },
+    alertPhysicsChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: "rgba(255, 255, 255, 0.18)",
+      borderWidth: 1,
+      borderColor: "rgba(255, 255, 255, 0.28)",
+      paddingHorizontal: 8,
+      paddingVertical: 2.5,
+      borderRadius: 999,
+    },
+    alertPhysicsText: {
+      fontSize: 10.5,
+      fontWeight: "700",
+      color: "#FFFFFF",
+      fontVariant: ["tabular-nums"],
+    },
+    alertCurveLimitedChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: "rgba(217, 119, 6, 0.42)",
+      borderWidth: 1,
+      borderColor: "rgba(253, 230, 138, 0.65)",
+      paddingHorizontal: 8,
+      paddingVertical: 2.5,
+      borderRadius: 999,
+    },
+    alertCurveLimitedText: {
+      fontSize: 10.5,
+      fontWeight: "800",
+      color: "#FEF3C7",
     },
     alertFooterRow: {
       flexDirection: "row",

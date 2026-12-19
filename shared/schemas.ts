@@ -1,9 +1,9 @@
 /**
- * Dhundh Kavach API Contract — Protocol v1 (v1.1)
+ * Dhundh Kavach API Contract — Protocol v1.2 (pv=1)
  * Single source of truth for Backend <-> Frontend WebSocket communication.
  *
  * Units:
- * - lat, lon: decimal degrees (WGS84, 5+ decimal places)
+ * - lat, lon: decimal degrees (WGS84, 5+ decimal places; 4 dp rounded in `traffic`/`fleet`)
  * - speed: metres per second (0..60) — multiply by 3.6 only for display
  * - heading: degrees from true north clockwise (0..359.9) or null
  * - acc: metres horizontal GPS accuracy (0..500)
@@ -20,7 +20,25 @@ export type HazardKind = "brake" | "crash" | "stopped" | "manual";
 export type ManualKind = "accident" | "stopped" | "object" | "fog";
 export type AlertUrgency = "advisory" | "warning" | "critical";
 export type ClearReason = "expired" | "passed" | "retracted";
-export type DistanceBucket = 1000 | 700 | 500 | 300 | 150;
+
+export const DISTANCE_BUCKETS = [
+  50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000,
+] as const;
+
+export type DistanceBucket = (typeof DISTANCE_BUCKETS)[number];
+
+export type VehicleClass = "car" | "truck" | "bus" | "motorcycle";
+export type SafeSpeedBasis = "visibility" | "curve" | "road";
+export type RoadClass =
+  | "STRAIGHT"
+  | "GENTLE"
+  | "MODERATE"
+  | "SHARP"
+  | "HAIRPIN";
+export type HazardAckReason =
+  | "none_behind"
+  | "already_warned"
+  | "delivery_failed";
 
 export type ErrorCode =
   | "BAD_PAYLOAD"
@@ -46,6 +64,8 @@ export interface ServerConfig {
   fogMode: boolean;
   visibilityM: number | null;
   voiceSet: string;
+  reactionWindowMs?: number;
+  trafficRadiusM?: number;
 }
 
 /**
@@ -65,6 +85,8 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   fogMode: false,
   visibilityM: null,
   voiceSet: "hi-v1",
+  reactionWindowMs: 8000,
+  trafficRadiusM: 900,
 };
 
 // ---------------------------------------------------------------------------
@@ -79,6 +101,7 @@ export interface PingFrame {
   heading: number | null;
   speed: number;
   acc: number;
+  vehicleClass?: VehicleClass;
 }
 
 export interface HazardFrame {
@@ -106,6 +129,25 @@ export interface AckFrame {
 
 export interface HbFrame {
   type: "hb";
+}
+
+export interface HelloFrame {
+  type: "hello";
+}
+
+export interface SetLangFrame {
+  type: "setLang";
+  lang: DriverLanguage;
+}
+
+export interface GetConfigFrame {
+  type: "getConfig";
+}
+
+export interface ReactionFrame {
+  type: "reaction";
+  hazardId: string;
+  cell?: string;
 }
 
 export type BoundingBox = [number, number, number, number]; // [south, west, north, east]
@@ -147,6 +189,10 @@ export type ClientToServerFrame =
   | HazardFrame
   | AckFrame
   | HbFrame
+  | HelloFrame
+  | SetLangFrame
+  | GetConfigFrame
+  | ReactionFrame
   | SubscribeFrame
   | SimTickFrame;
 
@@ -177,6 +223,17 @@ export interface AlertFrame {
   lon: number;
   ts: number;
   manualKind?: ManualKind;
+  // Protocol v1.2 additive audio & stopping-physics fields
+  clipUrl?: string;
+  lang?: DriverLanguage;
+  marginRatio?: number;
+  timeToHazardS?: number;
+  advisedSpeedKmh?: number;
+  safeSpeedKmh?: number;
+  safeSpeedBasis?: SafeSpeedBasis;
+  roadClass?: RoadClass;
+  onCurve?: boolean;
+  cornerLimited?: boolean;
 }
 
 export interface ClearFrame {
@@ -204,6 +261,36 @@ export interface HazardsFrame {
   items: HazardSnapshotItem[];
 }
 
+export interface TrafficVehicle {
+  lat: number;
+  lon: number;
+  heading: number | null;
+  speed: number;
+  distanceM: number;
+  ahead: boolean;
+  cls: VehicleClass;
+}
+
+export interface TrafficFrame {
+  type: "traffic";
+  ts: number;
+  vehicles: TrafficVehicle[];
+}
+
+export interface LangChangedFrame {
+  type: "langChanged";
+  lang: DriverLanguage;
+  voiceSet?: string;
+}
+
+export interface HazardAckFrame {
+  type: "hazardAck";
+  clientEventId?: string;
+  hazardId?: string;
+  alerted?: number;
+  reason?: HazardAckReason;
+}
+
 export interface ConfigFrame {
   type: "config";
   config: Partial<ServerConfig>;
@@ -219,6 +306,9 @@ export interface ErrorFrame {
   code: ErrorCode;
   message: string;
   retryable: boolean;
+  retryAfterMs?: number;
+  limit?: number;
+  windowMs?: number;
 }
 
 export interface FleetVehicle {
@@ -262,6 +352,10 @@ export interface SimAlertEntry {
   clipKey: string;
   confidence: number;
   manualKind?: ManualKind;
+  clipUrl?: string;
+  advisedSpeedKmh?: number;
+  timeToHazardS?: number;
+  marginRatio?: number;
 }
 
 export interface SimAlertsFrame {
@@ -277,6 +371,9 @@ export type ServerToClientFrame =
   | AlertFrame
   | ClearFrame
   | HazardsFrame
+  | TrafficFrame
+  | LangChangedFrame
+  | HazardAckFrame
   | ConfigFrame
   | PongFrame
   | ErrorFrame
@@ -301,84 +398,107 @@ export const MANUAL_KIND_LABELS: Record<
 
 const DISTANCE_PHRASES: Record<DistanceBucket, { hi: string; en: string }> = {
   1000: { hi: "१ किलोमीटर पर", en: "one kilometre ahead" },
+  900: { hi: "९०० मीटर पर", en: "nine hundred metres ahead" },
+  800: { hi: "८०० मीटर पर", en: "eight hundred metres ahead" },
   700: { hi: "७०० मीटर पर", en: "seven hundred metres ahead" },
+  600: { hi: "६०० मीटर पर", en: "six hundred metres ahead" },
   500: { hi: "५०० मीटर पर", en: "five hundred metres ahead" },
+  400: { hi: "४०० मीटर पर", en: "four hundred metres ahead" },
   300: { hi: "३०० मीटर पर", en: "three hundred metres ahead" },
-  150: { hi: "बहुत पास", en: "very close" },
+  250: { hi: "२५० मीटर पर", en: "two hundred fifty metres ahead" },
+  200: { hi: "२०० मीटर पर", en: "two hundred metres ahead" },
+  150: { hi: "बहुत पास (१५० मी)", en: "very close (150m)" },
+  100: { hi: "बहुत पास (१०० मी)", en: "very close (100m)" },
+  50: { hi: "तुरंत सामने (५० मी)", en: "immediately ahead (50m)" },
 };
 
 /**
- * Resolves the exact calm Protocol v1.1 Hindi & English caption for a clipKey.
- * Deliberately never uses "brake" or "stop".
+ * Returns the nearest Protocol v1.2 distance bucket (13 buckets: 50m..1000m).
+ */
+export function getNearestDistanceBucket(distanceM: number): DistanceBucket {
+  let best: DistanceBucket = DISTANCE_BUCKETS[0];
+  let bestDiff = Math.abs(distanceM - best);
+  for (let i = 1; i < DISTANCE_BUCKETS.length; i += 1) {
+    const candidate = DISTANCE_BUCKETS[i];
+    const diff = Math.abs(distanceM - candidate);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Formats a coarse cell identifier matching Protocol v1.2 `reaction.cell` (e.g. "2843:7751").
+ */
+export function formatCellId(lat: number, lon: number): string {
+  return `${Math.floor(lat * 100)}:${Math.floor(lon * 100)}`;
+}
+
+/**
+ * Resolves the exact calm Protocol v1.2 Hindi & English caption for a clipKey.
+ * Deliberately never uses "brake" or "stop". Supports all 13 distance buckets.
  */
 export function getClipCaption(
   clipKey: string,
   manualKind?: ManualKind
 ): { hi: string; en: string } {
-  const match = /^hz_(brake|crash|stopped|manual)_(1000|700|500|300|150)$/.exec(
-    clipKey
-  );
-  const bucket = match ? (Number(match[2]) as DistanceBucket) : 500;
+  const match =
+    /^hz_(brake|crash|stopped|manual)_(50|100|150|200|250|300|400|500|600|700|800|900|1000)$/.exec(
+      clipKey
+    );
+  const bucket: DistanceBucket = match
+    ? (Number(match[2]) as DistanceBucket)
+    : 500;
   const dist = DISTANCE_PHRASES[bucket] ?? DISTANCE_PHRASES[500];
+  const isClose = bucket <= 150;
 
   if (clipKey.startsWith("hz_crash_") || manualKind === "accident") {
     return {
-      hi:
-        bucket === 150
-          ? "दुर्घटना बहुत पास, धीरे करें और लेन न बदलें"
-          : `आगे ${dist.hi} दुर्घटना, धीरे करें और लेन न बदलें`,
+      hi: isClose
+        ? `दुर्घटना ${dist.hi}, धीरे करें और लेन न बदलें`
+        : `आगे ${dist.hi} दुर्घटना, धीरे करें और लेन न बदलें`,
       en: `Accident ${dist.en}, slow down and stay in lane`,
     };
   }
 
   if (clipKey.startsWith("hz_stopped_") || manualKind === "stopped") {
     return {
-      hi:
-        bucket === 150
-          ? "खड़ा वाहन बहुत पास, अभी धीमी करें"
-          : `आगे ${dist.hi} खड़ा वाहन, धीरे करें`,
+      hi: isClose
+        ? `खड़ा वाहन ${dist.hi}, अभी धीमी करें`
+        : `आगे ${dist.hi} खड़ा वाहन, धीरे करें`,
       en: `Stopped vehicle ${dist.en}, slow down`,
     };
   }
 
   if (clipKey.startsWith("hz_manual_") || manualKind === "object") {
     return {
-      hi:
-        bucket === 150
-          ? "खतरे की सूचना बहुत पास, सावधान रहें"
-          : `आगे ${dist.hi} खतरे की सूचना, सावधान रहें`,
+      hi: isClose
+        ? `खतरे की सूचना ${dist.hi}, सावधान रहें`
+        : `आगे ${dist.hi} खतरे की सूचना, सावधान रहें`,
       en: `Hazard reported ${dist.en}, stay alert`,
     };
   }
 
-  // Exact brake wording table from Protocol v1.1
-  switch (bucket) {
-    case 1000:
-      return {
-        hi: "आगे १ किलोमीटर पर खतरा, धीरे करें",
-        en: "Hazard one kilometre ahead, slow down",
-      };
-    case 700:
-      return {
-        hi: "आगे ७०० मीटर पर खतरा, धीरे करें",
-        en: "Hazard seven hundred metres ahead, slow down",
-      };
-    case 500:
-      return {
-        hi: "आगे ५०० मीटर पर खतरा, धीरे करें",
-        en: "Hazard five hundred metres ahead, slow down",
-      };
-    case 300:
-      return {
-        hi: "आगे ३०० मीटर पर खतरा, गति धीमी करें",
-        en: "Hazard three hundred metres ahead, reduce speed",
-      };
-    case 150:
-      return {
-        hi: "खतरा बहुत पास, अभी धीमी करें",
-        en: "Hazard very close, slow down now",
-      };
+  if (isClose) {
+    return {
+      hi: `खतरा ${dist.hi}, अभी धीमी करें`,
+      en: `Hazard ${dist.en}, slow down now`,
+    };
   }
+
+  if (bucket <= 300) {
+    return {
+      hi: `आगे ${dist.hi} खतरा, गति धीमी करें`,
+      en: `Hazard ${dist.en}, reduce speed`,
+    };
+  }
+
+  return {
+    hi: `आगे ${dist.hi} खतरा, धीरे करें`,
+    en: `Hazard ${dist.en}, slow down`,
+  };
 }
 
 export function msToKmh(speedMs: number): number {
@@ -451,6 +571,18 @@ export function normalizeUrgency(urgency: unknown): AlertUrgency {
     return urgency;
   }
   return "warning";
+}
+
+export function normalizeVehicleClass(value: unknown): VehicleClass {
+  if (
+    value === "car" ||
+    value === "truck" ||
+    value === "bus" ||
+    value === "motorcycle"
+  ) {
+    return value;
+  }
+  return "car";
 }
 
 // ---------------------------------------------------------------------------
@@ -539,6 +671,28 @@ export function isHazardsFrame(value: unknown): value is HazardsFrame {
     isFiniteNumber(value.vehiclesAhead) &&
     Array.isArray(value.items)
   );
+}
+
+export function isTrafficFrame(value: unknown): value is TrafficFrame {
+  if (!isRecord(value)) return false;
+  return (
+    value.type === "traffic" &&
+    isFiniteNumber(value.ts) &&
+    Array.isArray(value.vehicles)
+  );
+}
+
+export function isLangChangedFrame(value: unknown): value is LangChangedFrame {
+  if (!isRecord(value)) return false;
+  return (
+    value.type === "langChanged" &&
+    (value.lang === "hi" || value.lang === "en")
+  );
+}
+
+export function isHazardAckFrame(value: unknown): value is HazardAckFrame {
+  if (!isRecord(value)) return false;
+  return value.type === "hazardAck";
 }
 
 export function isConfigFrame(value: unknown): value is ConfigFrame {

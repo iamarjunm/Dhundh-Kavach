@@ -6,6 +6,12 @@ const { WebSocketServer, WebSocket } = require("ws");
 const PORT = Number(process.env.MOCK_WS_PORT || process.env.PORT || 8080);
 const SIM_VISIBLE = process.env.SIM_VISIBLE === "true";
 
+const DISTANCE_BUCKETS = [
+  50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000,
+];
+const TRAFFIC_MIN_SPEED_MS = 5.5;
+const TRAFFIC_MAX_VEHICLES = 40;
+
 const serverConfig = {
   pingIntervalMs: 3000,
   pingDistanceM: 50,
@@ -19,10 +25,13 @@ const serverConfig = {
   fogMode: false,
   visibilityM: null,
   voiceSet: "hi-v1",
+  reactionWindowMs: 8000,
+  trafficRadiusM: 900,
 };
 
 const VALID_ROLES = new Set(["driver", "control", "sim"]);
 const VALID_LANGS = new Set(["hi", "en"]);
+const VALID_VEHICLE_CLASSES = new Set(["car", "truck", "bus", "motorcycle"]);
 const HAZARD_TTL_MS = 10 * 60 * 1000;
 
 /** @type {Map<string, any>} */
@@ -76,11 +85,17 @@ function angularDiffDeg(a, b) {
 }
 
 function getDistanceBucket(distanceM) {
-  if (distanceM <= 200) return 150;
-  if (distanceM <= 350) return 300;
-  if (distanceM <= 550) return 500;
-  if (distanceM <= 800) return 700;
-  return 1000;
+  let best = DISTANCE_BUCKETS[0];
+  let bestDiff = Math.abs(distanceM - best);
+  for (let i = 1; i < DISTANCE_BUCKETS.length; i += 1) {
+    const candidate = DISTANCE_BUCKETS[i];
+    const diff = Math.abs(distanceM - candidate);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 function getClipKey(kind, bucket, manualKind) {
@@ -93,8 +108,50 @@ function getClipKey(kind, bucket, manualKind) {
   return `hz_${family}_${bucket}`;
 }
 
-function getUrgency(distanceM, confidence, kind) {
-  if (kind === "crash" || distanceM < 300) return "critical";
+function computeStoppingPhysics(distanceM, speedMs, vehicleClass) {
+  const safeSpeedMs = Math.max(5, speedMs || 18);
+  const classFactor =
+    vehicleClass === "truck"
+      ? 2.2
+      : vehicleClass === "bus"
+        ? 1.7
+        : vehicleClass === "motorcycle"
+          ? 0.9
+          : 1.0;
+  const decel = vehicleClass === "truck" ? 3.5 : vehicleClass === "bus" ? 4.2 : 6.0;
+  const stoppingDistanceM =
+    (safeSpeedMs * 1.2 + (safeSpeedMs * safeSpeedMs) / (2 * decel)) *
+    (classFactor > 1 ? 1.15 : 1.0);
+  const marginRatio = Number(
+    Math.max(0.2, Math.min(10, distanceM / Math.max(10, stoppingDistanceM))).toFixed(2)
+  );
+  const timeToHazardS = Number(
+    Math.max(0.5, Math.min(120, distanceM / safeSpeedMs)).toFixed(1)
+  );
+  const advisedSpeedKmh = Math.max(
+    15,
+    Math.min(
+      80,
+      Math.round((serverConfig.fogMode ? 35 : 50) * Math.min(1, marginRatio / 1.5))
+    )
+  );
+  const safeSpeedKmh = serverConfig.fogMode ? 45 : 70;
+  return {
+    marginRatio,
+    timeToHazardS,
+    advisedSpeedKmh,
+    safeSpeedKmh,
+    safeSpeedBasis: "visibility",
+    roadClass: "STRAIGHT",
+    onCurve: false,
+    cornerLimited: false,
+  };
+}
+
+function getUrgency(distanceM, confidence, kind, marginRatio) {
+  if (kind === "crash" || distanceM < 300 || (typeof marginRatio === "number" && marginRatio < 1.5)) {
+    return "critical";
+  }
   if (confidence < 0.5 || distanceM > 700) return "advisory";
   return "warning";
 }
@@ -160,6 +217,58 @@ function buildHazardsSnapshotForSession(session) {
   }
 
   return { type: "hazards", vehiclesAhead, items };
+}
+
+function buildTrafficForSession(session) {
+  const vehicles = [];
+  const radius = serverConfig.trafficRadiusM || 900;
+
+  for (const other of driverSessions.values()) {
+    if (other.sid === session.sid || other.lat === null || other.lon === null) {
+      continue;
+    }
+    if (other.speed <= TRAFFIC_MIN_SPEED_MS) continue;
+
+    if (
+      typeof session.heading === "number" &&
+      typeof other.heading === "number" &&
+      angularDiffDeg(session.heading, other.heading) > serverConfig.headingToleranceDeg
+    ) {
+      continue;
+    }
+
+    const dist = Math.round(haversineM(session.lat, session.lon, other.lat, other.lon));
+    if (dist > radius) continue;
+
+    const toOther = bearingDeg(session.lat, session.lon, other.lat, other.lon);
+    const ahead =
+      typeof session.heading === "number"
+        ? angularDiffDeg(session.heading, toOther) <= 90
+        : true;
+
+    vehicles.push({
+      lat: Number(other.lat.toFixed(4)),
+      lon: Number(other.lon.toFixed(4)),
+      heading:
+        typeof other.heading === "number"
+          ? (Math.round(other.heading / 5) * 5) % 360
+          : null,
+      speed: Math.round(other.speed),
+      distanceM: dist,
+      ahead,
+      cls: VALID_VEHICLE_CLASSES.has(other.vehicleClass)
+        ? other.vehicleClass
+        : "car",
+    });
+  }
+
+  vehicles.sort((a, b) => a.distanceM - b.distanceM);
+
+  return {
+    type: "traffic",
+    ts: Date.now(),
+    vehicles: vehicles.slice(0, TRAFFIC_MAX_VEHICLES),
+  };
 }
 
 function buildFleetForControl(client) {
@@ -241,6 +350,7 @@ function broadcastConfig(partial) {
 function pushHazardAlertsToDrivers(hz, reporterSid) {
   const driverClients = Array.from(clients).filter((c) => c.role === "driver");
   const hasOtherDrivers = driverClients.some((c) => c.sid !== reporterSid);
+  let alerted = 0;
 
   for (const client of driverClients) {
     const session = driverSessions.get(client.sid);
@@ -253,8 +363,14 @@ function pushHazardAlertsToDrivers(hz, reporterSid) {
         : 412;
     const distanceM = rawDist > 10 ? Math.min(rawDist, 2000) : 412;
     const distanceBucket = getDistanceBucket(distanceM);
-    const urgency = getUrgency(distanceM, hz.confidence, hz.kind);
     const clipKey = getClipKey(hz.kind, distanceBucket, hz.manualKind);
+    const physics = computeStoppingPhysics(
+      distanceM,
+      session ? session.speed : 20,
+      session ? session.vehicleClass : "car"
+    );
+    const urgency = getUrgency(distanceM, hz.confidence, hz.kind, physics.marginRatio);
+    const lang = VALID_LANGS.has(client.lang) ? client.lang : "hi";
     const bearing =
       session && session.lat !== null && session.lon !== null && rawDist > 10
         ? bearingDeg(session.lat, session.lon, hz.lat, hz.lon)
@@ -269,12 +385,15 @@ function pushHazardAlertsToDrivers(hz, reporterSid) {
       distanceM,
       distanceBucket,
       clipKey,
+      clipUrl: `/voice/${lang}/${clipKey}.mp3`,
+      lang,
       bearingDeg: bearing,
       confidence: hz.confidence,
       reports: hz.reports,
       lat: hz.lat,
       lon: hz.lon,
       ts: Date.now(),
+      ...physics,
     };
     if (hz.kind === "manual" && hz.manualKind) {
       alert.manualKind = hz.manualKind;
@@ -282,14 +401,26 @@ function pushHazardAlertsToDrivers(hz, reporterSid) {
 
     recordAlertMetric();
     sendJson(client.ws, alert);
+    alerted += 1;
   }
+
+  return alerted;
+}
+
+function sendConnectedFrame(ws, sid) {
+  sendJson(ws, {
+    type: "connected",
+    sid,
+    serverTime: Date.now(),
+    config: { ...serverConfig },
+  });
 }
 
 const wss = new WebSocketServer({ port: PORT });
 
 wss.on("listening", () => {
   console.log(
-    `[mock-ws-v1] Listening on ws://localhost:${PORT} (pv=1, SIM_VISIBLE=${SIM_VISIBLE})`
+    `[mock-ws-v1.2] Listening on ws://localhost:${PORT} (pv=1, SIM_VISIBLE=${SIM_VISIBLE})`
   );
 });
 
@@ -301,7 +432,7 @@ wss.on("connection", (ws, req) => {
   const pv = reqUrl.searchParams.get("pv");
 
   if (!sid || !role || !VALID_ROLES.has(role) || pv !== "1") {
-    console.warn(`[mock-ws-v1] Rejected handshake sid=${sid} role=${role} pv=${pv}`);
+    console.warn(`[mock-ws-v1.2] Rejected handshake sid=${sid} role=${role} pv=${pv}`);
     ws.close(4400, "Bad or missing query parameter, wrong pv");
     return;
   }
@@ -328,25 +459,22 @@ wss.on("connection", (ws, req) => {
         heading: null,
         speed: 0,
         acc: 0,
+        vehicleClass: "car",
+        pingCount: 0,
         lastVehiclesAhead: -1,
       };
       driverSessions.set(sid, session);
     }
   }
 
-  // Send authoritative connected frame before anything else
-  sendJson(ws, {
-    type: "connected",
-    sid,
-    serverTime: Date.now(),
-    config: { ...serverConfig },
-  });
+  // Send authoritative connected frame unprompted (per Protocol v1.2)
+  sendConnectedFrame(ws, sid);
 
   if (role === "driver" && session && session.lat !== null) {
     sendJson(ws, buildHazardsSnapshotForSession(session));
   }
 
-  console.log(`[mock-ws-v1] Connected role=${role} sid=${sid.slice(0, 8)}...`);
+  console.log(`[mock-ws-v1.2] Connected role=${role} sid=${sid.slice(0, 8)}...`);
 
   ws.on("message", (raw) => {
     let msg;
@@ -373,6 +501,62 @@ wss.on("connection", (ws, req) => {
     }
 
     pruneExpiredHazards();
+
+    if (msg.type === "hello") {
+      sendConnectedFrame(ws, sid);
+      return;
+    }
+
+    if (msg.type === "getConfig") {
+      sendJson(ws, { type: "config", config: { ...serverConfig } });
+      return;
+    }
+
+    if (msg.type === "setLang") {
+      if (role !== "driver") {
+        sendJson(ws, {
+          type: "error",
+          code: "WRONG_ROLE",
+          message: "setLang is allowed only for driver role",
+          retryable: false,
+        });
+        return;
+      }
+      if (!VALID_LANGS.has(msg.lang)) {
+        sendJson(ws, {
+          type: "error",
+          code: "BAD_PAYLOAD",
+          message: "lang must be hi or en",
+          retryable: false,
+        });
+        return;
+      }
+      client.lang = msg.lang;
+      const voiceSet = `${msg.lang}-v1`;
+      sendJson(ws, { type: "langChanged", lang: msg.lang, voiceSet });
+      return;
+    }
+
+    if (msg.type === "reaction") {
+      if (role !== "driver") {
+        sendJson(ws, {
+          type: "error",
+          code: "WRONG_ROLE",
+          message: "reaction is allowed only for driver role",
+          retryable: false,
+        });
+        return;
+      }
+      const hz = activeHazards.get(msg.hazardId);
+      if (hz) {
+        hz.confidence = Number(Math.min(0.98, hz.confidence + 0.08).toFixed(2));
+        hz.reports += 1;
+        console.log(
+          `[mock-ws-v1.2] reaction hazardId=${hz.hazardId} cell=${msg.cell || "n/a"} conf=${hz.confidence} reports=${hz.reports}`
+        );
+      }
+      return;
+    }
 
     if (msg.type === "hb") {
       sendJson(ws, { type: "pong", ts: Date.now() });
@@ -429,11 +613,20 @@ wss.on("connection", (ws, req) => {
       }
       s.speed = msg.speed;
       s.acc = msg.acc;
+      if (VALID_VEHICLE_CLASSES.has(msg.vehicleClass)) {
+        s.vehicleClass = msg.vehicleClass;
+      }
+      s.pingCount = (s.pingCount || 0) + 1;
 
       const snapshot = buildHazardsSnapshotForSession(s);
       if (isFirstPing || Math.abs(snapshot.vehiclesAhead - s.lastVehiclesAhead) > 2) {
         s.lastVehiclesAhead = snapshot.vehiclesAhead;
         sendJson(ws, snapshot);
+      }
+
+      // Protocol v1.2: push anonymous moving `traffic` on every 2nd ping
+      if (s.pingCount % 2 === 0) {
+        sendJson(ws, buildTrafficForSession(s));
       }
       return;
     }
@@ -461,12 +654,18 @@ wss.on("connection", (ws, req) => {
       }
 
       if (msg.kind === "manual" && msg.manualKind === "fog") {
-        console.log(`[mock-ws-v1] Fog signal from ${sid.slice(0, 8)}... -> fogMode=true`);
+        console.log(`[mock-ws-v1.2] Fog signal from ${sid.slice(0, 8)}... -> fogMode=true`);
         broadcastConfig({
           fogMode: true,
           brakeThresholdMs2: 4.2,
           alertRadiusM: 1500,
           visibilityM: 45,
+        });
+        sendJson(ws, {
+          type: "hazardAck",
+          clientEventId: msg.clientEventId,
+          alerted: 0,
+          reason: "none_behind",
         });
         return;
       }
@@ -497,7 +696,10 @@ wss.on("connection", (ws, req) => {
           manualKind: msg.kind === "manual" ? msg.manualKind : undefined,
           lat: typeof msg.lat === "number" ? msg.lat : s.lat,
           lon: typeof msg.lon === "number" ? msg.lon : s.lon,
-          heading: msg.heading !== null && typeof msg.heading === "number" ? msg.heading : s.heading,
+          heading:
+            msg.heading !== null && typeof msg.heading === "number"
+              ? msg.heading
+              : s.heading,
           confidence: baseConfidence,
           reports: 1,
           expiresAt: Date.now() + HAZARD_TTL_MS,
@@ -509,15 +711,25 @@ wss.on("connection", (ws, req) => {
       }
 
       console.log(
-        `[mock-ws-v1] hazard kind=${hz.kind} id=${hz.hazardId} gpsConfirmed=${Boolean(msg.gpsConfirmed)} conf=${hz.confidence}`
+        `[mock-ws-v1.2] hazard kind=${hz.kind} id=${hz.hazardId} gpsConfirmed=${Boolean(msg.gpsConfirmed)} conf=${hz.confidence}`
       );
-      pushHazardAlertsToDrivers(hz, sid);
+      const alerted = pushHazardAlertsToDrivers(hz, sid);
+      const ackFrame = {
+        type: "hazardAck",
+        clientEventId: msg.clientEventId,
+        hazardId: hz.hazardId,
+        alerted,
+      };
+      if (alerted === 0) {
+        ackFrame.reason = "none_behind";
+      }
+      sendJson(ws, ackFrame);
       return;
     }
 
     if (msg.type === "ack") {
       console.log(
-        `[mock-ws-v1] ack alertId=${msg.alertId} hazardId=${msg.hazardId} played=${msg.played !== false}`
+        `[mock-ws-v1.2] ack alertId=${msg.alertId} hazardId=${msg.hazardId} played=${msg.played !== false}`
       );
       return;
     }
@@ -600,7 +812,8 @@ wss.on("connection", (ws, req) => {
         const origin = byVid.get(simHz.vid);
         if (!origin) continue;
         const hazardId = makeHexId("hz");
-        const confidence = simHz.kind === "crash" ? 0.9 : simHz.gpsConfirmed ? 0.75 : 0.5;
+        const confidence =
+          simHz.kind === "crash" ? 0.9 : simHz.gpsConfirmed ? 0.75 : 0.5;
 
         if (SIM_VISIBLE) {
           const hzObj = {
@@ -621,33 +834,39 @@ wss.on("connection", (ws, req) => {
         for (const v of vehicles) {
           if (v.vid === origin.vid) continue;
           const dist = Math.round(haversineM(v.lat, v.lon, origin.lat, origin.lon));
-          if (
-            typeof v.heading === "number" &&
-            typeof origin.heading === "number" &&
-            angularDiffDeg(v.heading, origin.heading) > serverConfig.headingToleranceDeg
-          ) {
-            continue;
-          }
-          const toOriginBearing = bearingDeg(v.lat, v.lon, origin.lat, origin.lon);
-          if (
-            dist > 2 &&
-            typeof v.heading === "number" &&
-            angularDiffDeg(v.heading, toOriginBearing) > 75
-          ) {
-            continue;
-          }
           if (dist <= serverConfig.alertRadiusM) {
+            if (
+              typeof v.heading === "number" &&
+              typeof origin.heading === "number" &&
+              angularDiffDeg(v.heading, origin.heading) > serverConfig.headingToleranceDeg
+            ) {
+              continue;
+            }
+            const toOriginBearing = bearingDeg(v.lat, v.lon, origin.lat, origin.lon);
+            if (
+              dist > 2 &&
+              typeof v.heading === "number" &&
+              angularDiffDeg(v.heading, toOriginBearing) > 75
+            ) {
+              continue;
+            }
             const bucket = getDistanceBucket(dist);
+            const clipKey = getClipKey(simHz.kind, bucket, simHz.manualKind);
+            const physics = computeStoppingPhysics(dist, v.speed, "car");
             const entry = {
               vid: v.vid,
               alertId: makeHexId("al"),
               hazardId,
               kind: simHz.kind,
-              urgency: getUrgency(dist, confidence, simHz.kind),
+              urgency: getUrgency(dist, confidence, simHz.kind, physics.marginRatio),
               distanceM: dist,
               distanceBucket: bucket,
-              clipKey: getClipKey(simHz.kind, bucket, simHz.manualKind),
+              clipKey,
+              clipUrl: `/voice/hi/${clipKey}.mp3`,
               confidence,
+              marginRatio: physics.marginRatio,
+              timeToHazardS: physics.timeToHazardS,
+              advisedSpeedKmh: physics.advisedSpeedKmh,
             };
             if (simHz.kind === "manual" && simHz.manualKind) {
               entry.manualKind = simHz.manualKind;
@@ -685,12 +904,12 @@ wss.on("connection", (ws, req) => {
       client.fleetTimer = null;
     }
     clients.delete(client);
-    console.log(`[mock-ws-v1] Disconnected role=${role} sid=${sid.slice(0, 8)}...`);
+    console.log(`[mock-ws-v1.2] Disconnected role=${role} sid=${sid.slice(0, 8)}...`);
   });
 });
 
 function shutdown(signal) {
-  console.log(`[mock-ws-v1] Received ${signal}, shutting down...`);
+  console.log(`[mock-ws-v1.2] Received ${signal}, shutting down...`);
   for (const client of clients) {
     if (client.fleetTimer) clearInterval(client.fleetTimer);
   }

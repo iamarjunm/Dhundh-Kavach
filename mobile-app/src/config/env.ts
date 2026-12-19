@@ -41,6 +41,39 @@ export const WSS_URL: string = RAW_WSS_URL.replace(/\?.*$/, "").replace(
   ""
 );
 
+const ENV_REST_BASE_URL = process.env.EXPO_PUBLIC_REST_BASE_URL?.trim();
+
+function deriveRestBaseUrl(wssUrl: string): string {
+  if (wssUrl.startsWith("wss://")) {
+    return `https://${wssUrl.slice("wss://".length)}`;
+  }
+  if (wssUrl.startsWith("ws://")) {
+    return `http://${wssUrl.slice("ws://".length)}`;
+  }
+  return wssUrl;
+}
+
+/**
+ * REST base URL for audio clip fetches and MapLibre style descriptors.
+ * Uses EXPO_PUBLIC_REST_BASE_URL when set, otherwise derives from WSS_URL.
+ */
+export const REST_BASE_URL: string = (
+  ENV_REST_BASE_URL || deriveRestBaseUrl(WSS_URL)
+).replace(/\/+$/, "");
+
+const ENV_MAP_STYLE_URL = process.env.EXPO_PUBLIC_MAP_STYLE_URL?.trim();
+
+/**
+ * MapLibre style URL for the hybrid Road Ahead map.
+ * Uses EXPO_PUBLIC_MAP_STYLE_URL when set, otherwise `${REST_BASE_URL}/map/style`
+ * for HTTPS backends, or null on plain HTTP local dev endpoints.
+ */
+export const MAP_STYLE_URL: string | null = ENV_MAP_STYLE_URL
+  ? ENV_MAP_STYLE_URL
+  : REST_BASE_URL.startsWith("https://")
+    ? `${REST_BASE_URL}/map/style`
+    : null;
+
 export const DEFAULT_LANG: DriverLanguage = "hi";
 
 export interface GpsPosition {

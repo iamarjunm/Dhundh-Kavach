@@ -5,6 +5,7 @@ import {
   createAudioPlayer,
   setAudioModeAsync,
 } from "expo-audio";
+import { REST_BASE_URL } from "../config/env";
 
 export type ClipAssetKey =
   | "HARD_BRAKE_AHEAD"
@@ -69,6 +70,9 @@ export function resolveClipAsset(clipKey: string): {
 export class AudioAlertService {
   private readonly playersByAsset = new Map<ClipAssetKey, AudioPlayer>();
   private readonly playerSubs: Array<{ remove: () => void }> = [];
+  private activeRemotePlayer: AudioPlayer | null = null;
+  private activeRemoteSub: { remove: () => void } | null = null;
+  private remoteLoadFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly playedAlertIds = new Set<string>();
   private readonly criticalRepeatTimers = new Map<
     string,
@@ -307,6 +311,7 @@ export class AudioAlertService {
     this.disposed = true;
     this.stopAllCriticalRepeats();
     this.clearPlaybackResetTimer();
+    this.stopRemotePlayer();
 
     for (const sub of this.playerSubs) {
       try {
@@ -338,6 +343,30 @@ export class AudioAlertService {
     interruptActive: boolean
   ): Promise<PlayAlertResult> {
     const resolved = resolveClipAsset(alert.clipKey);
+
+    if (interruptActive) {
+      this.stopAllPlayers(resolved.assetKey);
+    }
+
+    // Protocol v1.2: prefer server-provided clipUrl (exact 13-bucket Polly audio)
+    // when reachable over HTTPS or explicitly configured REST_BASE_URL, with
+    // immediate fallback to preloaded bundled assets so zero audio is ever lost.
+    const remoteUri = this.resolveRemoteClipUri(alert.clipUrl);
+    if (remoteUri) {
+      await this.configureAudioMode();
+      if (this.disposed || this.state.muted) {
+        return { played: false, playedAt: Date.now() };
+      }
+
+      const remotePlayed = await this.tryPlayRemoteClip(
+        alert,
+        remoteUri,
+        resolved
+      );
+      if (remotePlayed) {
+        return { played: true, playedAt: Date.now() };
+      }
+    }
 
     if (!this.state.preloaded && !this.preloadPromise) {
       await this.preloadAll();
@@ -390,6 +419,195 @@ export class AudioAlertService {
         lastActionStatus: `Visual alert active (${resolved.fileName} playback blocked)`,
       });
       return { played: false, playedAt: Date.now() };
+    }
+  }
+
+  private resolveRemoteClipUri(clipUrl?: string): string | null {
+    if (typeof clipUrl !== "string") {
+      return null;
+    }
+    const trimmed = clipUrl.trim();
+    if (!trimmed) {
+      return null;
+    }
+
+    const candidate = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : `${REST_BASE_URL}${trimmed.startsWith("/") ? "" : "/"}${trimmed}`;
+
+    if (!/^https?:\/\//i.test(candidate)) {
+      return null;
+    }
+
+    const hasExplicitRest = Boolean(
+      process.env.EXPO_PUBLIC_REST_BASE_URL?.trim()
+    );
+    if (
+      candidate.startsWith("https://") ||
+      REST_BASE_URL.startsWith("https://") ||
+      hasExplicitRest
+    ) {
+      return candidate;
+    }
+
+    return null;
+  }
+
+  private async tryPlayRemoteClip(
+    alert: AlertFrame,
+    uri: string,
+    fallback: { assetKey: ClipAssetKey; fileName: string; asset: number }
+  ): Promise<boolean> {
+    this.stopRemotePlayer();
+
+    let remotePlayer: AudioPlayer | null = null;
+    try {
+      remotePlayer = createAudioPlayer(
+        { uri },
+        {
+          updateInterval: 250,
+          keepAudioSessionActive: true,
+        }
+      );
+      if (this.disposed || this.state.muted) {
+        remotePlayer.remove();
+        return false;
+      }
+
+      const activePlayer = remotePlayer;
+      this.activeRemotePlayer = activePlayer;
+
+      let loadedOrFinished = false;
+      const clearLoadTimer = () => {
+        if (this.remoteLoadFallbackTimer !== null) {
+          clearTimeout(this.remoteLoadFallbackTimer);
+          this.remoteLoadFallbackTimer = null;
+        }
+      };
+
+      this.activeRemoteSub = activePlayer.addListener(
+        "playbackStatusUpdate",
+        (status) => {
+          if (this.activeRemotePlayer !== activePlayer) {
+            return;
+          }
+          if (status.isLoaded) {
+            loadedOrFinished = true;
+            clearLoadTimer();
+          }
+          if (status.isLoaded && status.didJustFinish) {
+            this.clearPlaybackResetTimer();
+            this.stopRemotePlayer();
+            this.updateState({
+              isPlaying: false,
+              lastActionStatus: `Audio alert finished (${alert.clipKey})`,
+            });
+          }
+        }
+      );
+
+      this.schedulePlaybackReset();
+      this.updateState({
+        activeAlert: alert,
+        activeAssetKey: fallback.assetKey,
+        activeFileName: fallback.fileName,
+        isPlaying: true,
+        lastActionStatus: `Playing ${alert.clipKey} (remote)`,
+      });
+
+      activePlayer.volume = 1.0;
+      activePlayer.play();
+
+      // If remote clip fails to load over fog-degraded cellular quickly,
+      // fall back seamlessly to the preloaded bundled asset once.
+      this.remoteLoadFallbackTimer = setTimeout(() => {
+        this.remoteLoadFallbackTimer = null;
+        if (
+          loadedOrFinished ||
+          this.disposed ||
+          this.state.muted ||
+          this.activeRemotePlayer !== activePlayer
+        ) {
+          return;
+        }
+        this.stopRemotePlayer();
+        void this.playBundledFallback(alert, fallback);
+      }, 1_800);
+
+      return true;
+    } catch {
+      this.clearPlaybackResetTimer();
+      this.stopRemotePlayer();
+      if (remotePlayer && this.activeRemotePlayer !== remotePlayer) {
+        try {
+          remotePlayer.remove();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      return false;
+    }
+  }
+
+  private async playBundledFallback(
+    alert: AlertFrame,
+    resolved: { assetKey: ClipAssetKey; fileName: string; asset: number }
+  ): Promise<void> {
+    if (!this.state.preloaded && !this.preloadPromise) {
+      await this.preloadAll();
+    } else if (this.preloadPromise) {
+      await this.preloadPromise;
+    }
+    if (this.disposed || this.state.muted) {
+      return;
+    }
+    let player = this.playersByAsset.get(resolved.assetKey);
+    if (!player) {
+      player = this.createPlayerForAsset(resolved.assetKey, resolved.asset);
+    }
+    if (!player) {
+      return;
+    }
+    this.schedulePlaybackReset();
+    this.updateState({
+      activeAlert: alert,
+      activeAssetKey: resolved.assetKey,
+      activeFileName: resolved.fileName,
+      isPlaying: true,
+      lastActionStatus: `Playing ${resolved.fileName} (fallback)`,
+    });
+    try {
+      player.volume = 1.0;
+      await player.seekTo(0);
+      player.play();
+    } catch {
+      this.clearPlaybackResetTimer();
+      this.updateState({ isPlaying: false });
+    }
+  }
+
+  private stopRemotePlayer(): void {
+    if (this.remoteLoadFallbackTimer !== null) {
+      clearTimeout(this.remoteLoadFallbackTimer);
+      this.remoteLoadFallbackTimer = null;
+    }
+    if (this.activeRemoteSub) {
+      try {
+        this.activeRemoteSub.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.activeRemoteSub = null;
+    }
+    if (this.activeRemotePlayer) {
+      const player = this.activeRemotePlayer;
+      this.activeRemotePlayer = null;
+      try {
+        player.pause();
+        player.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
     }
   }
 
@@ -458,6 +676,7 @@ export class AudioAlertService {
   }
 
   private stopAllPlayers(exceptAssetKey?: ClipAssetKey): void {
+    this.stopRemotePlayer();
     for (const [assetKey, player] of this.playersByAsset.entries()) {
       if (exceptAssetKey && assetKey === exceptAssetKey) continue;
       try {

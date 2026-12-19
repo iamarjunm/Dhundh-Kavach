@@ -337,6 +337,7 @@ async function run() {
       heading: PHONE1_POS.heading,
       speed: PHONE1_POS.speed,
       acc: PHONE1_POS.acc,
+      vehicleClass: "car",
     });
     const p1Hazards = await phone1.waitFor((f) => f.type === "hazards", "hazards snapshot");
     check("Phone 1 initial ping snapshot", () => {
@@ -364,12 +365,53 @@ async function run() {
       heading: PHONE2_POS.heading,
       speed: PHONE2_POS.speed,
       acc: PHONE2_POS.acc,
+      vehicleClass: "truck",
     });
     const p2Hazards = await phone2.waitFor((f) => f.type === "hazards", "hazards snapshot");
     check("Phone 2 initial ping snapshot", () => {
       assert.equal(p2Hazards.vehiclesAhead, 1);
       return `vehiclesAhead=${p2Hazards.vehiclesAhead} (${PHONE2_POS.lat}, ${PHONE2_POS.lon})`;
     });
+
+    // 2b. Protocol v1.2: 2nd ping triggers anonymous moving `traffic` frame
+    phone2.send({
+      type: "ping",
+      seq: 2,
+      lat: PHONE2_POS.lat,
+      lon: PHONE2_POS.lon,
+      heading: PHONE2_POS.heading,
+      speed: PHONE2_POS.speed,
+      acc: PHONE2_POS.acc,
+      vehicleClass: "truck",
+    });
+    const p2Traffic = await phone2.waitFor((f) => f.type === "traffic", "traffic frame");
+    check("Phone 2 v1.2 traffic frame (anonymous moving)", () => {
+      assert.equal(p2Traffic.vehicles.length, 1);
+      const tv = p2Traffic.vehicles[0];
+      assert.equal(Object.prototype.hasOwnProperty.call(tv, "sid"), false);
+      assert.equal(tv.ahead, true);
+      assert.equal(tv.cls, "car");
+      assert.ok(tv.distanceM >= 380 && tv.distanceM <= 420);
+      return `count=1 dist=${tv.distanceM}m ahead=${tv.ahead} cls=${tv.cls}`;
+    });
+
+    // 2c. Protocol v1.2: hello -> connected & setLang -> langChanged
+    phone2.send({ type: "hello" });
+    const p2Hello = await phone2.waitFor((f) => f.type === "connected", "hello connected");
+    check("v1.2 hello handshake nudge", () => {
+      assert.equal(p2Hello.sid, phone2.sid);
+      return `reactionWindowMs=${p2Hello.config.reactionWindowMs} trafficRadiusM=${p2Hello.config.trafficRadiusM}`;
+    });
+
+    phone2.send({ type: "setLang", lang: "en" });
+    const p2Lang = await phone2.waitFor((f) => f.type === "langChanged", "langChanged");
+    check("v1.2 setLang mid-drive without reconnect", () => {
+      assert.equal(p2Lang.lang, "en");
+      return `lang=${p2Lang.lang} voiceSet=${p2Lang.voiceSet}`;
+    });
+    // Switch back to Hindi for remaining alert tests
+    phone2.send({ type: "setLang", lang: "hi" });
+    await phone2.waitFor((f) => f.type === "langChanged", "langChanged hi");
 
     // 3. Control Room connects, subscribes to bbox, checks 2 anonymous vehicles with no sid
     const control = createClient({ name: "ControlRoom", role: "control" });
@@ -424,16 +466,27 @@ async function run() {
       (f) => f.type === "alert" && f.kind === "brake",
       "stage 1 brake alert"
     );
-    check("Hard brake Stage 1 alert on Phone 2", () => {
+    const p1HazardAck = await phone1.waitFor(
+      (f) => f.type === "hazardAck" && f.clientEventId === brakeEventId,
+      "stage 1 hazardAck"
+    );
+    check("Hard brake Stage 1 alert on Phone 2 (v1.2 bucket 400)", () => {
       assert.ok(
         brakeStage1.distanceM >= 380 && brakeStage1.distanceM <= 420,
         `Expected distanceM ~400m, got ${brakeStage1.distanceM}`
       );
-      assert.equal(brakeStage1.distanceBucket, 500);
+      assert.equal(brakeStage1.distanceBucket, 400);
       assert.equal(brakeStage1.confidence, 0.5);
-      assert.equal(brakeStage1.clipKey, "hz_brake_500");
+      assert.equal(brakeStage1.clipKey, "hz_brake_400");
+      assert.equal(brakeStage1.clipUrl, "/voice/hi/hz_brake_400.mp3");
+      assert.equal(typeof brakeStage1.advisedSpeedKmh, "number");
       assert.equal(brakeStage1.reports, 1);
-      return `id=${brakeStage1.hazardId} dist=${brakeStage1.distanceM}m bucket=${brakeStage1.distanceBucket} conf=${brakeStage1.confidence}`;
+      return `id=${brakeStage1.hazardId} dist=${brakeStage1.distanceM}m bucket=${brakeStage1.distanceBucket} advised=${brakeStage1.advisedSpeedKmh}km/h`;
+    });
+    check("v1.2 hazardAck returned to Phone 1", () => {
+      assert.equal(p1HazardAck.hazardId, brakeStage1.hazardId);
+      assert.equal(p1HazardAck.alerted, 1);
+      return `alerted=${p1HazardAck.alerted}`;
     });
 
     // Stage 2: gpsConfirmed: true, same clientEventId
@@ -457,9 +510,24 @@ async function run() {
     check("Hard brake Stage 2 escalation on Phone 2", () => {
       assert.equal(brakeStage2.hazardId, brakeStage1.hazardId);
       assert.equal(brakeStage2.confidence, 0.75);
-      assert.equal(brakeStage2.distanceBucket, 500);
+      assert.equal(brakeStage2.distanceBucket, 400);
       assert.equal(brakeStage2.reports, 2);
       return `id=${brakeStage2.hazardId} conf=${brakeStage2.confidence} reports=${brakeStage2.reports}`;
+    });
+
+    // v1.2 reaction frame from Phone 2
+    phone2.send({
+      type: "reaction",
+      hazardId: brakeStage2.hazardId,
+      cell: "2843:7751",
+    });
+    const reactionLog = await server.waitForLog(
+      (line) => line.includes("reaction ") && line.includes(brakeStage2.hazardId),
+      "server reaction log"
+    );
+    check("v1.2 reaction frame processed by server", () => {
+      assert.ok(reactionLog.includes("reports=3"));
+      return `hazardId=${brakeStage2.hazardId} reports=3`;
     });
 
     // Phone 2 sends ack (played: true)

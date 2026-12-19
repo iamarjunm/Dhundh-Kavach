@@ -9,11 +9,16 @@ import {
   type ClearFrame,
   type DriverLanguage,
   type ErrorFrame,
+  type HazardAckFrame,
   type HazardFrame,
   type HazardSnapshotItem,
   type HazardsFrame,
   type ManualKind,
   type ServerConfig,
+  type TrafficFrame,
+  type TrafficVehicle,
+  type VehicleClass,
+  formatCellId,
   generateUuidV4,
 } from "@dhundh-kavach/shared";
 import { DEFAULT_GPS_POSITION, DEFAULT_LANG, WSS_URL } from "../config/env";
@@ -23,7 +28,9 @@ import {
   type ConnectionState,
   type DhundhWsClient,
   type ErrorListener,
+  type HazardAckListener,
   type HazardsListener,
+  type TrafficListener,
   createWsClient,
 } from "./wsClient";
 
@@ -75,6 +82,7 @@ export interface BackgroundLocationState {
   lastCloseCode: number | null;
   connectionErrorMessage: string | null;
   lang: DriverLanguage;
+  vehicleClass: VehicleClass;
   sid: string;
   seq: number;
   queuedHazardsCount: number;
@@ -82,6 +90,10 @@ export interface BackgroundLocationState {
   config: ServerConfig;
   vehiclesAhead: number;
   hazards: HazardSnapshotItem[];
+  traffic: TrafficVehicle[];
+  lastTrafficAt: number | null;
+  lastHazardAck: HazardAckFrame | null;
+  reactionSuppressedUntil: number | null;
   lastError: ErrorFrame | null;
   lastHeartbeatTime: string;
   hasGpsFix: boolean;
@@ -185,6 +197,8 @@ export class BackgroundLocationService {
   private lastPingPosition: { lat: number; lon: number } | null = null;
   private lastGoodHeading: number | null = null;
   private lastHazardEmittedAt = 0;
+  private lastPlayedAlertHazardId: string | null = null;
+  private lastPlayedAlertAt = 0;
   private lastGpsFixAt: number | null = null;
   private lastNotificationOfflineState: boolean | null = null;
 
@@ -212,6 +226,7 @@ export class BackgroundLocationService {
       lastCloseCode: null,
       connectionErrorMessage: null,
       lang: DEFAULT_LANG,
+      vehicleClass: "car",
       sid: this.wsClient.getSid(),
       seq: this.wsClient.getPingSeq(),
       queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
@@ -219,6 +234,10 @@ export class BackgroundLocationService {
       config: { ...DEFAULT_SERVER_CONFIG },
       vehiclesAhead: 0,
       hazards: [],
+      traffic: [],
+      lastTrafficAt: null,
+      lastHazardAck: null,
+      reactionSuppressedUntil: null,
       lastError: null,
       lastHeartbeatTime: "—",
       hasGpsFix: false,
@@ -277,6 +296,19 @@ export class BackgroundLocationService {
       });
     });
 
+    this.wsClient.onTraffic((trafficFrame: TrafficFrame) => {
+      this.updateState({
+        traffic: trafficFrame.vehicles,
+        lastTrafficAt: Date.now(),
+      });
+    });
+
+    this.wsClient.onHazardAck((ackFrame: HazardAckFrame) => {
+      this.updateState({
+        lastHazardAck: ackFrame,
+      });
+    });
+
     this.wsClient.onError((errorFrame: ErrorFrame) => {
       this.updateState({
         lastError: errorFrame,
@@ -297,6 +329,10 @@ export class BackgroundLocationService {
       telemetry: { ...this.state.telemetry },
       config: { ...this.state.config },
       hazards: [...this.state.hazards],
+      traffic: [...this.state.traffic],
+      lastHazardAck: this.state.lastHazardAck
+        ? { ...this.state.lastHazardAck }
+        : null,
     };
   }
 
@@ -320,6 +356,14 @@ export class BackgroundLocationService {
     return this.wsClient.onHazards(listener);
   }
 
+  public onTraffic(listener: TrafficListener): () => void {
+    return this.wsClient.onTraffic(listener);
+  }
+
+  public onHazardAck(listener: HazardAckListener): () => void {
+    return this.wsClient.onHazardAck(listener);
+  }
+
   public onError(listener: ErrorListener): () => void {
     return this.wsClient.onError(listener);
   }
@@ -327,6 +371,27 @@ export class BackgroundLocationService {
   public setLanguage(lang: DriverLanguage): void {
     this.wsClient.setLanguage(lang);
     this.updateState({ lang });
+  }
+
+  public setVehicleClass(cls: VehicleClass): void {
+    if (this.state.vehicleClass === cls) {
+      return;
+    }
+    this.updateState({ vehicleClass: cls });
+  }
+
+  /**
+   * Records that an alert was presented/played so braking within the reaction
+   * window emits a Protocol v1.2 `reaction` frame instead of a duplicate brake hazard.
+   */
+  public recordAlertPlayed(alert: AlertFrame): void {
+    const now = Date.now();
+    const reactionWindowMs = this.state.config.reactionWindowMs ?? 8_000;
+    this.lastPlayedAlertHazardId = alert.hazardId;
+    this.lastPlayedAlertAt = now;
+    this.updateState({
+      reactionSuppressedUntil: now + reactionWindowMs,
+    });
   }
 
   public reconnectNow(): void {
@@ -354,6 +419,8 @@ export class BackgroundLocationService {
     this.lastPingPosition = null;
     this.lastGoodHeading = null;
     this.lastHazardEmittedAt = 0;
+    this.lastPlayedAlertHazardId = null;
+    this.lastPlayedAlertAt = 0;
     this.lastGpsFixAt = null;
     this.lastNotificationOfflineState = null;
     this.resetAccelerometerState();
@@ -370,6 +437,10 @@ export class BackgroundLocationService {
       droppedInaccuratePings: 0,
       vehiclesAhead: 0,
       hazards: [],
+      traffic: [],
+      lastTrafficAt: null,
+      lastHazardAck: null,
+      reactionSuppressedUntil: null,
       lastError: null,
       lastHazardNotice: null,
     });
@@ -394,6 +465,8 @@ export class BackgroundLocationService {
     this.lastPingSentAt = 0;
     this.lastPingPosition = null;
     this.lastGoodHeading = null;
+    this.lastPlayedAlertHazardId = null;
+    this.lastPlayedAlertAt = 0;
     this.lastGpsFixAt = null;
     this.lastNotificationOfflineState = null;
     this.resetAccelerometerState();
@@ -408,6 +481,10 @@ export class BackgroundLocationService {
       seq: 0,
       vehiclesAhead: 0,
       hazards: [],
+      traffic: [],
+      lastTrafficAt: null,
+      lastHazardAck: null,
+      reactionSuppressedUntil: null,
       lastHeartbeatTime: "—",
       queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
     });
@@ -854,6 +931,27 @@ export class BackgroundLocationService {
         now - this.lastHazardEmittedAt >= HAZARD_COOLDOWN_MS
       ) {
         this.brakeWindowEmitted = true;
+        const reactionWindowMs = config.reactionWindowMs ?? 8_000;
+        if (
+          this.lastPlayedAlertHazardId &&
+          now - this.lastPlayedAlertAt < reactionWindowMs
+        ) {
+          this.lastHazardEmittedAt = now;
+          const cell = formatCellId(
+            this.state.telemetry.lat,
+            this.state.telemetry.lon
+          );
+          const sent = this.wsClient.sendReaction({
+            hazardId: this.lastPlayedAlertHazardId,
+            cell,
+          });
+          this.updateState({
+            lastHazardNotice: sent
+              ? `Reaction recorded (${this.lastPlayedAlertHazardId.slice(0, 8)})`
+              : "Brake suppressed inside alert reaction window",
+          });
+          return;
+        }
         const peak = Number(Math.min(80, this.brakeWindowPeakMs2).toFixed(2));
         this.emitTwoStageBrake(
           peak,
@@ -926,6 +1024,7 @@ export class BackgroundLocationService {
       heading: snapshot.heading,
       speed: Number(Math.max(0, Math.min(60, snapshot.speed)).toFixed(2)),
       acc: Number(Math.max(0, Math.min(500, snapshot.acc)).toFixed(1)),
+      vehicleClass: this.state.vehicleClass,
     });
 
     if (sent) {

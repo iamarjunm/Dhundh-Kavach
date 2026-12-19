@@ -18,7 +18,11 @@ const nextConfig: NextConfig = {
     NEXT_PUBLIC_AMAZON_LOCATION_REGION:
       process.env.NEXT_PUBLIC_AMAZON_LOCATION_REGION ||
       process.env.AMAZON_LOCATION_REGION ||
-      "ap-south-1",
+      "ap-southeast-2",
+    NEXT_PUBLIC_MAP_STYLE_URL:
+      process.env.NEXT_PUBLIC_MAP_STYLE_URL || process.env.MAP_STYLE_URL || "",
+    NEXT_PUBLIC_REST_BASE_URL:
+      process.env.NEXT_PUBLIC_REST_BASE_URL || process.env.REST_BASE_URL || "",
   },
 };
 

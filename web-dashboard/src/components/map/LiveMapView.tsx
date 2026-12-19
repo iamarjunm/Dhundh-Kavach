@@ -901,6 +901,7 @@ export function LiveMapView({
   const wsRef = useRef<WebSocket | null>(null);
   const wsReadyRef = useRef<boolean>(false);
   const sidRef = useRef<string | null>(null);
+  const helloTimerRef = useRef<number | null>(null);
   const hbIntervalRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const backoffAttemptRef = useRef<number>(0);
@@ -951,6 +952,10 @@ export function LiveMapView({
   );
 
   const clearSocketTimers = useCallback(() => {
+    if (helloTimerRef.current !== null) {
+      window.clearTimeout(helloTimerRef.current);
+      helloTimerRef.current = null;
+    }
     if (hbIntervalRef.current !== null) {
       window.clearInterval(hbIntervalRef.current);
       hbIntervalRef.current = null;
@@ -1007,6 +1012,27 @@ export function LiveMapView({
 
     wsRef.current = socket;
 
+    socket.onopen = () => {
+      if (helloTimerRef.current !== null) {
+        window.clearTimeout(helloTimerRef.current);
+      }
+      helloTimerRef.current = window.setTimeout(() => {
+        helloTimerRef.current = null;
+        if (
+          !unmountedRef.current &&
+          wsRef.current === socket &&
+          !wsReadyRef.current &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          try {
+            socket.send(JSON.stringify({ type: "hello" }));
+          } catch {
+            // ignore transient send error
+          }
+        }
+      }, 1_500);
+    };
+
     socket.onmessage = (event: MessageEvent<string>) => {
       let parsed: unknown;
       try {
@@ -1016,6 +1042,10 @@ export function LiveMapView({
       }
 
       if (isConnectedFrame(parsed)) {
+        if (helloTimerRef.current !== null) {
+          window.clearTimeout(helloTimerRef.current);
+          helloTimerRef.current = null;
+        }
         wsReadyRef.current = true;
         backoffAttemptRef.current = 0;
         setLocalStatus("CONNECTED");
@@ -1023,7 +1053,7 @@ export function LiveMapView({
           direction: "IN",
           eventType: "CONNECTED",
           title: "Stream connected",
-          summary: "Protocol v1.1 control handshake confirmed.",
+          summary: "Protocol v1.2 control handshake confirmed.",
         });
 
         sendSubscribeFrame(
@@ -1084,6 +1114,10 @@ export function LiveMapView({
         wsRef.current = null;
       }
       wsReadyRef.current = false;
+      if (helloTimerRef.current !== null) {
+        window.clearTimeout(helloTimerRef.current);
+        helloTimerRef.current = null;
+      }
       if (hbIntervalRef.current !== null) {
         window.clearInterval(hbIntervalRef.current);
         hbIntervalRef.current = null;
@@ -2255,8 +2289,8 @@ export function LiveMapView({
         />
         <span className="whitespace-nowrap">
           {tileMode === "AWS_LIVE"
-            ? "Amazon Location"
-            : "Corridor Vector Map"}
+            ? "Amazon Location Service · © OpenStreetMap contributors"
+            : "Corridor Vector Map · © OpenStreetMap contributors"}
         </span>
       </div>
 

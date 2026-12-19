@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import type { DriverLanguage } from "@dhundh-kavach/shared";
+import type { DriverLanguage, VehicleClass } from "@dhundh-kavach/shared";
 import React, {
   createContext,
   useCallback,
@@ -22,6 +22,7 @@ const STORAGE_KEYS = {
   uiLang: "dk_ui_lang_v1",
   voiceLang: "dk_voice_lang_v1",
   themeMode: "dk_theme_mode_v1",
+  vehicleClass: "dk_vehicle_class_v1",
 } as const;
 
 const DEFAULTS = {
@@ -29,6 +30,7 @@ const DEFAULTS = {
   uiLang: "en" as UiLanguage,
   voiceLang: "hi" as DriverLanguage,
   themeMode: "light" as ThemeMode,
+  vehicleClass: "car" as VehicleClass,
 };
 
 function isUiLanguage(value: string | null): value is UiLanguage {
@@ -41,6 +43,15 @@ function isDriverLanguage(value: string | null): value is DriverLanguage {
 
 function isThemeMode(value: string | null): value is ThemeMode {
   return value === "light" || value === "dark";
+}
+
+function isVehicleClass(value: string | null): value is VehicleClass {
+  return (
+    value === "car" ||
+    value === "truck" ||
+    value === "bus" ||
+    value === "motorcycle"
+  );
 }
 
 async function safeGetItem(key: string): Promise<string | null> {
@@ -65,6 +76,7 @@ export interface PreferencesContextValue {
   uiLang: UiLanguage;
   voiceLang: DriverLanguage;
   themeMode: ThemeMode;
+  vehicleClass: VehicleClass;
   theme: AppTheme;
   t: TranslationStrings;
   completeOnboarding: () => void;
@@ -72,6 +84,7 @@ export interface PreferencesContextValue {
   setUiLang: (lang: UiLanguage) => void;
   setVoiceLang: (lang: DriverLanguage) => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setVehicleClass: (cls: VehicleClass) => void;
   toggleTheme: () => void;
 }
 
@@ -81,6 +94,7 @@ const DEFAULT_CONTEXT_VALUE: PreferencesContextValue = {
   uiLang: DEFAULTS.uiLang,
   voiceLang: DEFAULTS.voiceLang,
   themeMode: DEFAULTS.themeMode,
+  vehicleClass: DEFAULTS.vehicleClass,
   theme: getTheme(DEFAULTS.themeMode),
   t: getTranslations(DEFAULTS.uiLang),
   completeOnboarding: () => {
@@ -96,6 +110,9 @@ const DEFAULT_CONTEXT_VALUE: PreferencesContextValue = {
     // No-op outside PreferencesProvider
   },
   setThemeMode: () => {
+    // No-op outside PreferencesProvider
+  },
+  setVehicleClass: () => {
     // No-op outside PreferencesProvider
   },
   toggleTheme: () => {
@@ -121,6 +138,9 @@ export function PreferencesProvider({
     DEFAULTS.voiceLang
   );
   const [themeMode, setThemeModeState] = useState<ThemeMode>(DEFAULTS.themeMode);
+  const [vehicleClass, setVehicleClassState] = useState<VehicleClass>(
+    DEFAULTS.vehicleClass
+  );
 
   // Track user mutations made before AsyncStorage hydration finishes so stale
   // reads never overwrite newer in-session selections.
@@ -129,19 +149,26 @@ export function PreferencesProvider({
     uiLang: false,
     voiceLang: false,
     themeMode: false,
+    vehicleClass: false,
   });
 
   useEffect(() => {
     let cancelled = false;
 
     const hydrate = async (): Promise<void> => {
-      const [storedOnboarding, storedUiLang, storedVoiceLang, storedThemeMode] =
-        await Promise.all([
-          safeGetItem(STORAGE_KEYS.onboardingDone),
-          safeGetItem(STORAGE_KEYS.uiLang),
-          safeGetItem(STORAGE_KEYS.voiceLang),
-          safeGetItem(STORAGE_KEYS.themeMode),
-        ]);
+      const [
+        storedOnboarding,
+        storedUiLang,
+        storedVoiceLang,
+        storedThemeMode,
+        storedVehicleClass,
+      ] = await Promise.all([
+        safeGetItem(STORAGE_KEYS.onboardingDone),
+        safeGetItem(STORAGE_KEYS.uiLang),
+        safeGetItem(STORAGE_KEYS.voiceLang),
+        safeGetItem(STORAGE_KEYS.themeMode),
+        safeGetItem(STORAGE_KEYS.vehicleClass),
+      ]);
 
       if (cancelled) {
         return;
@@ -166,6 +193,17 @@ export function PreferencesProvider({
 
       if (!dirtyRef.current.themeMode && isThemeMode(storedThemeMode)) {
         setThemeModeState(storedThemeMode);
+      }
+
+      const resolvedVehicleClass: VehicleClass = isVehicleClass(
+        storedVehicleClass
+      )
+        ? storedVehicleClass
+        : DEFAULTS.vehicleClass;
+
+      if (!dirtyRef.current.vehicleClass) {
+        setVehicleClassState(resolvedVehicleClass);
+        backgroundLocationService.setVehicleClass(resolvedVehicleClass);
       }
 
       setHydrated(true);
@@ -209,6 +247,13 @@ export function PreferencesProvider({
     void safeSetItem(STORAGE_KEYS.themeMode, mode);
   }, []);
 
+  const setVehicleClass = useCallback((cls: VehicleClass): void => {
+    dirtyRef.current.vehicleClass = true;
+    setVehicleClassState(cls);
+    backgroundLocationService.setVehicleClass(cls);
+    void safeSetItem(STORAGE_KEYS.vehicleClass, cls);
+  }, []);
+
   const toggleTheme = useCallback((): void => {
     dirtyRef.current.themeMode = true;
     setThemeModeState((prev) => {
@@ -225,6 +270,7 @@ export function PreferencesProvider({
       uiLang,
       voiceLang,
       themeMode,
+      vehicleClass,
       theme: getTheme(themeMode),
       t: getTranslations(uiLang),
       completeOnboarding,
@@ -232,6 +278,7 @@ export function PreferencesProvider({
       setUiLang,
       setVoiceLang,
       setThemeMode,
+      setVehicleClass,
       toggleTheme,
     };
   }, [
@@ -240,11 +287,13 @@ export function PreferencesProvider({
     uiLang,
     voiceLang,
     themeMode,
+    vehicleClass,
     completeOnboarding,
     replayOnboarding,
     setUiLang,
     setVoiceLang,
     setThemeMode,
+    setVehicleClass,
     toggleTheme,
   ]);
 

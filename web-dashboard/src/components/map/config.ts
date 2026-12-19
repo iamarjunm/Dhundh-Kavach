@@ -16,7 +16,31 @@ export const AMAZON_LOCATION_API_KEY: string =
 export const AMAZON_LOCATION_REGION: string =
   process.env.NEXT_PUBLIC_AMAZON_LOCATION_REGION ||
   process.env.AMAZON_LOCATION_REGION ||
-  "ap-south-1";
+  "ap-southeast-2";
+
+export const MAP_STYLE_URL: string = (
+  process.env.NEXT_PUBLIC_MAP_STYLE_URL ||
+  process.env.MAP_STYLE_URL ||
+  ""
+).trim();
+
+function deriveRestBaseUrl(wssUrl: string): string {
+  const trimmed = wssUrl.trim();
+  if (!trimmed) return "";
+  const withoutQuery = trimmed.split(/[?#]/)[0] ?? trimmed;
+  return withoutQuery
+    .replace(/^wss:\/\//i, "https://")
+    .replace(/^ws:\/\//i, "http://")
+    .replace(/\/+$/, "");
+}
+
+export const REST_BASE_URL: string = (
+  process.env.NEXT_PUBLIC_REST_BASE_URL ||
+  process.env.REST_BASE_URL ||
+  deriveRestBaseUrl(WSS_URL)
+)
+  .trim()
+  .replace(/\/+$/, "");
 
 // [lng, lat] for MapLibre GL JS (Greater Noida / Yamuna Expressway sector)
 export const CORRIDOR_CENTER: [number, number] = [77.51234, 28.43217];
@@ -44,7 +68,7 @@ function roundCoord(value: number): number {
 /**
  * Clamps a [south, west, north, east] bounding box around its center so neither
  * latitude span nor longitude span exceeds `maxSpanDeg` (default 0.95°, safely
- * under the Protocol v1.1 1° × 1° limit).
+ * under the Protocol v1.2 1° × 1° limit).
  */
 export function clampBboxToLimit(
   bbox: BoundingBox,
@@ -85,6 +109,9 @@ export function clampBboxToLimit(
 }
 
 export function getAmazonLocationStyleUrl(): string | null {
+  if (MAP_STYLE_URL) {
+    return MAP_STYLE_URL;
+  }
   const trimmedKey = AMAZON_LOCATION_API_KEY.trim();
   if (!trimmedKey || trimmedKey === "your-amazon-location-api-key") {
     return null;

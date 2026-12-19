@@ -1,3 +1,5 @@
+import { REST_BASE_URL } from "@/components/map/config";
+
 let activeAudioEl: HTMLAudioElement | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -45,7 +47,7 @@ export function unlockBrowserAudio(): boolean {
 }
 
 /**
- * Plays a gentle Web Audio API warning chime matched to the Protocol v1.1 clipKey.
+ * Plays a gentle Web Audio API warning chime matched to the Protocol v1.2 clipKey.
  */
 export function playSynthWarningTone(clipKey: string): void {
   const ctx = getAudioContext();
@@ -57,9 +59,15 @@ export function playSynthWarningTone(clipKey: string): void {
     }
 
     const isCritical =
-      clipKey.startsWith("hz_crash_") || clipKey.endsWith("_150");
+      clipKey.startsWith("hz_crash_") ||
+      clipKey.endsWith("_50") ||
+      clipKey.endsWith("_100") ||
+      clipKey.endsWith("_150");
     const isWarning =
-      clipKey.startsWith("hz_brake_") || clipKey.endsWith("_300");
+      clipKey.startsWith("hz_brake_") ||
+      clipKey.endsWith("_200") ||
+      clipKey.endsWith("_250") ||
+      clipKey.endsWith("_300");
 
     const pulses = isCritical
       ? [880, 740, 880]
@@ -108,18 +116,41 @@ export function stopActiveAlertAudio(): void {
 export interface PlayClipAudioOptions {
   muted?: boolean;
   withSynthTone?: boolean;
-  onPlayExternal?: (clipKey: string) => void;
+  clipUrl?: string;
+  onPlayExternal?: (clipKey: string, clipUrl?: string) => void;
+}
+
+function resolveCandidateClipUrl(cleanKey: string, clipUrl?: string): string {
+  const trimmed = clipUrl?.trim();
+  if (!trimmed) {
+    return `/voice/${cleanKey}.mp3`;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("/voice/")) {
+    return trimmed;
+  }
+  if (trimmed.startsWith("/") && /^https:\/\//i.test(REST_BASE_URL)) {
+    return `${REST_BASE_URL}${trimmed}`;
+  }
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
 }
 
 /**
- * Plays `/voice/${clipKey}.mp3` (served by Next.js `/voice/[...path]/route.ts`)
- * with an optional subtle Web Audio chime.
+ * Plays Protocol v1.2 `clipUrl` (when provided) or `/voice/${clipKey}.mp3`
+ * (served by Next.js `/voice/[...path]/route.ts`) with an optional subtle Web Audio chime.
  */
 export function playClipAudio(
   clipKey: string,
   options: PlayClipAudioOptions = {},
 ): void {
-  const { muted = false, withSynthTone = true, onPlayExternal } = options;
+  const {
+    muted = false,
+    withSynthTone = true,
+    clipUrl,
+    onPlayExternal,
+  } = options;
   if (muted || typeof window === "undefined") return;
 
   const cleanKey = clipKey.trim().replace(/^\/+/, "").replace(/\.mp3$/i, "");
@@ -131,14 +162,17 @@ export function playClipAudio(
 
   // When parent owns centralized MP3 playback via onPlayClip, avoid duplicate <Audio>
   if (onPlayExternal) {
-    onPlayExternal(cleanKey);
+    onPlayExternal(cleanKey, clipUrl);
     return;
   }
 
   stopActiveAlertAudio();
 
-  try {
-    const audio = new Audio(`/voice/${cleanKey}.mp3`);
+  const fallbackUrl = `/voice/${cleanKey}.mp3`;
+  const primaryUrl = resolveCandidateClipUrl(cleanKey, clipUrl);
+
+  const playUrl = (url: string) => {
+    const audio = new Audio(url);
     audio.volume = 0.9;
     activeAudioEl = audio;
 
@@ -148,7 +182,17 @@ export function playClipAudio(
         // Autoplay may still be blocked if user hasn't interacted yet
       });
     }
+  };
+
+  try {
+    playUrl(primaryUrl);
   } catch {
-    // Ignore audio construction errors
+    if (primaryUrl !== fallbackUrl) {
+      try {
+        playUrl(fallbackUrl);
+      } catch {
+        // Ignore fallback audio construction errors
+      }
+    }
   }
 }

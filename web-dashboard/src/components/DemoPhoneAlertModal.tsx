@@ -246,7 +246,7 @@ export default function DemoPhoneAlertModal({
                 Send Demo Voice Alert
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Dispatches a Protocol v1.1 driver hazard ahead of the corridor anchor
+                Dispatches a Protocol v1.2 driver hazard ahead of the corridor anchor
               </p>
             </div>
           </div>

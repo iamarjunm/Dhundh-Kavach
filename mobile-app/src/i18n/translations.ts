@@ -70,6 +70,7 @@ export interface TranslationStrings {
     queuedHazards: string;
     retryNow: string;
     nearestHazardAt: string;
+    nearestVehicleAt: string;
     roadClearAhead: string;
     tapToViewRadar: string;
   };
@@ -86,6 +87,9 @@ export interface TranslationStrings {
     confidence: string;
     distance: string;
     unknownBearing: string;
+    closeVehicles: string;
+    heatmapLegend: string;
+    attribution: string;
   };
   hazards: {
     reportHazard: string;
@@ -107,6 +111,9 @@ export interface TranslationStrings {
     confidence: string;
     voiceMuted: string;
     repeating: string;
+    easeTo: string;
+    curveWarning: string;
+    cornerLimited: string;
   };
   settings: {
     title: string;
@@ -115,6 +122,11 @@ export interface TranslationStrings {
     dark: string;
     appTextLanguage: string;
     voiceAlertLanguage: string;
+    vehicleClass: string;
+    vehicleCar: string;
+    vehicleTruck: string;
+    vehicleBus: string;
+    vehicleMoto: string;
     alertSound: string;
     soundOn: string;
     muted: string;
@@ -217,6 +229,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       queuedHazards: "queued",
       retryNow: "Retry",
       nearestHazardAt: "Nearest hazard",
+      nearestVehicleAt: "Nearest vehicle",
       roadClearAhead: "Road clear ahead",
       tapToViewRadar: "Tap for radar",
     },
@@ -225,7 +238,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       close: "Close",
       vehiclesAheadPill: "vehicles ahead",
       privacyNote:
-        "Anonymous by design — driver phones receive hazard locations and traffic counts only, never other vehicles' coordinates.",
+        "Positions are rounded and carry no identity; stopped vehicles are never shown.",
       noHazards: "No active hazards ahead",
       noHazardsSub:
         "Reported crashes, stalled vehicles, and hard brakes appear here in real time.",
@@ -235,6 +248,9 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       confidence: "confidence",
       distance: "Distance",
       unknownBearing: "Approximate bearing",
+      closeVehicles: "Close (≤300m)",
+      heatmapLegend: "Density (300–900m)",
+      attribution: "© OpenStreetMap contributors · Amazon Location Service",
     },
     hazards: {
       reportHazard: "Report Hazard",
@@ -256,6 +272,9 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       confidence: "confidence",
       voiceMuted: "Voice muted",
       repeating: "Repeating",
+      easeTo: "Ease to",
+      curveWarning: "Curve ahead",
+      cornerLimited: "Curve · No Braking Reserve",
     },
     settings: {
       title: "Settings",
@@ -264,6 +283,11 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       dark: "Dark",
       appTextLanguage: "App Text Language",
       voiceAlertLanguage: "Voice Alert Language",
+      vehicleClass: "Vehicle Class",
+      vehicleCar: "Car",
+      vehicleTruck: "Truck",
+      vehicleBus: "Bus",
+      vehicleMoto: "Moto",
       alertSound: "Alert Sound",
       soundOn: "Sound On",
       muted: "Muted",
@@ -272,7 +296,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       backgroundService: "Background Service",
       active: "Active",
       standby: "Standby",
-      protocolVersion: "Protocol v1",
+      protocolVersion: "Protocol v1.2",
       gpsSignal: "GPS Signal",
       serverEndpoint: "Server",
       close: "Close",
@@ -364,6 +388,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       queuedHazards: "कतार में",
       retryNow: "पुनः प्रयास",
       nearestHazardAt: "नज़दीकी खतरा",
+      nearestVehicleAt: "नज़दीकी वाहन",
       roadClearAhead: "आगे रास्ता साफ",
       tapToViewRadar: "रडार देखें",
     },
@@ -372,7 +397,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       close: "बंद करें",
       vehiclesAheadPill: "वाहन आगे",
       privacyNote:
-        "गोपनीयता सुरक्षित — फोन को केवल खतरों की लोकेशन और आगे वाहनों की संख्या मिलती है, अन्य वाहनों के निर्देशांक नहीं।",
+        "लोकेशन लगभग ११मी तक गोल की जाती है और कोई पहचान नहीं होती; रुके हुए वाहन कभी नहीं दिखाए जाते।",
       noHazards: "आगे कोई सक्रिय खतरा नहीं",
       noHazardsSub:
         "दुर्घटना, खड़े वाहन और अचानक ब्रेक की सूचना यहाँ तुरंत दिखती है।",
@@ -382,6 +407,9 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       confidence: "विश्वसनीयता",
       distance: "दूरी",
       unknownBearing: "अनुमानित दिशा",
+      closeVehicles: "पास (≤300मी)",
+      heatmapLegend: "घनत्व (300–900मी)",
+      attribution: "© OpenStreetMap contributors · Amazon Location Service",
     },
     hazards: {
       reportHazard: "खतरे की सूचना दें",
@@ -403,6 +431,9 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       confidence: "विश्वसनीयता",
       voiceMuted: "आवाज़ बंद",
       repeating: "दोहराया जा रहा है",
+      easeTo: "गति कम करें",
+      curveWarning: "आगे मोड़",
+      cornerLimited: "तीखा मोड़ · सावधानी बरतें",
     },
     settings: {
       title: "सेटिंग्स",
@@ -411,6 +442,11 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       dark: "डार्क",
       appTextLanguage: "ऐप की भाषा",
       voiceAlertLanguage: "वॉइस अलर्ट की भाषा",
+      vehicleClass: "वाहन श्रेणी",
+      vehicleCar: "कार",
+      vehicleTruck: "ट्रक",
+      vehicleBus: "बस",
+      vehicleMoto: "बाइक",
       alertSound: "अलर्ट आवाज़",
       soundOn: "आवाज़ चालू",
       muted: "म्यूट",
@@ -419,7 +455,7 @@ export const TRANSLATIONS: Record<UiLanguage, TranslationStrings> = {
       backgroundService: "बैकग्राउंड सेवा",
       active: "सक्रिय",
       standby: "तैयार",
-      protocolVersion: "प्रोटोकॉल v1",
+      protocolVersion: "प्रोटोकॉल v1.2",
       gpsSignal: "जीपीएस सिग्नल",
       serverEndpoint: "सर्वर",
       close: "बंद करें",

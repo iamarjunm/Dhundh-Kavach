@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Modal,
   Platform,
@@ -11,14 +11,25 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { HazardKind, HazardSnapshotItem } from "@dhundh-kavach/shared";
+import { WebView, type WebViewMessageEvent } from "react-native-webview";
+import type {
+  HazardKind,
+  HazardSnapshotItem,
+  TrafficVehicle,
+  VehicleClass,
+} from "@dhundh-kavach/shared";
+import { MAP_STYLE_URL } from "../config/env";
 import { usePreferences } from "../context/PreferencesContext";
 import type { TranslationStrings, UiLanguage } from "../i18n/translations";
 import type { BackgroundLocationState } from "../services/backgroundLocationService";
 import type { AppTheme } from "../theme/theme";
 
 type IoniconName = React.ComponentProps<typeof Ionicons>["name"];
+
+const CLOSE_VEHICLE_RADIUS_M = 300;
+const MAX_TRAFFIC_RADIUS_M = 900;
 
 export interface RoadAheadModalProps {
   visible: boolean;
@@ -30,6 +41,45 @@ interface HazardVisualMeta {
   color: string;
   glow: string;
   icon: IoniconName;
+}
+
+interface MapPayloadHazard {
+  hazardId: string;
+  kind: HazardKind;
+  lat: number;
+  lon: number;
+  distanceM: number;
+  color: string;
+  label: string;
+  selected: boolean;
+}
+
+interface MapPayloadVehicle {
+  lat: number;
+  lon: number;
+  heading: number | null;
+  distanceM: number;
+  ahead: boolean;
+  cls: VehicleClass;
+  code: string;
+  speed: number;
+}
+
+interface MapPayload {
+  isDark: boolean;
+  lat: number;
+  lon: number;
+  heading: number | null;
+  maxRangeM: number;
+  closeVehicles: MapPayloadVehicle[];
+  heatVehicles: Array<{
+    lat: number;
+    lon: number;
+    distanceM: number;
+    ahead: boolean;
+  }>;
+  hazards: MapPayloadHazard[];
+  youLabel: string;
 }
 
 function triggerSelectionHaptic(): void {
@@ -107,6 +157,542 @@ function getHazardLabel(
   return t.hazards.roadObject;
 }
 
+function getVehicleClassCode(cls: VehicleClass): string {
+  if (cls === "truck") return "T";
+  if (cls === "bus") return "B";
+  if (cls === "motorcycle") return "M";
+  return "C";
+}
+
+function getVehicleClassLabel(
+  cls: VehicleClass,
+  t: TranslationStrings
+): string {
+  if (cls === "truck") return t.settings.vehicleTruck;
+  if (cls === "bus") return t.settings.vehicleBus;
+  if (cls === "motorcycle") return t.settings.vehicleMoto;
+  return t.settings.vehicleCar;
+}
+
+function getVehicleClassIcon(cls: VehicleClass): IoniconName {
+  if (cls === "truck") return "cube-outline";
+  if (cls === "bus") return "bus-outline";
+  if (cls === "motorcycle") return "bicycle-outline";
+  return "car-outline";
+}
+
+function escapeForInject(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function buildMapHtml(
+  initialStyleUrl: string | null,
+  initialIsDark: boolean,
+  initialLat: number,
+  initialLon: number
+): string {
+  const safeStyleUrl = JSON.stringify(initialStyleUrl);
+  const safeIsDark = JSON.stringify(initialIsDark);
+  const safeLat = JSON.stringify(initialLat);
+  const safeLon = JSON.stringify(initialLon);
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body, #map, #fallback {
+    width: 100%; height: 100%; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  body.dark { background: #0B111E; color: #F1F5F9; }
+  body.light { background: #EEF4F2; color: #0F172A; }
+  .maplibregl-ctrl-bottom-left,
+  .maplibregl-ctrl-bottom-right,
+  .maplibregl-ctrl-top-left,
+  .maplibregl-ctrl-top-right { display: none !important; }
+  #fallback {
+    position: absolute; inset: 0; display: none;
+    align-items: center; justify-content: center;
+  }
+  #fallback canvas { width: 100%; height: 100%; display: block; }
+  .dk-driver {
+    width: 28px; height: 28px; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .dk-driver-halo {
+    position: absolute; inset: -7px; border-radius: 999px;
+    background: rgba(16, 185, 129, 0.24);
+    border: 1.5px solid rgba(16, 185, 129, 0.45);
+  }
+  .dk-driver-core {
+    width: 24px; height: 24px; border-radius: 999px;
+    background: #059669; border: 2px solid #FFFFFF;
+    box-shadow: 0 3px 10px rgba(4, 120, 87, 0.55);
+    display: flex; align-items: center; justify-content: center;
+    transform-origin: center center;
+  }
+  .dk-veh {
+    display: flex; flex-direction: column; align-items: center;
+    pointer-events: none;
+  }
+  .dk-veh-dot {
+    width: 20px; height: 20px; border-radius: 999px;
+    border: 2px solid #FFFFFF;
+    color: #FFFFFF; font-size: 9.5px; font-weight: 800;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+  }
+  .dk-veh-dist {
+    margin-top: 2px; padding: 1px 4px; border-radius: 999px;
+    font-size: 9px; font-weight: 800; line-height: 11px;
+    background: rgba(255,255,255,0.94); color: #0F172A;
+    border: 1px solid rgba(15,23,42,0.18);
+    font-variant-numeric: tabular-nums;
+  }
+  body.dark .dk-veh-dist {
+    background: rgba(11,18,32,0.92); color: #F8FAFC;
+    border-color: rgba(148,163,184,0.35);
+  }
+  .dk-hz {
+    display: flex; flex-direction: column; align-items: center;
+    cursor: pointer;
+  }
+  .dk-hz-wrap {
+    position: relative; width: 26px; height: 26px;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .dk-hz-pulse {
+    position: absolute; inset: -3px; border-radius: 999px;
+    animation: dkPulse 1.5s ease-out infinite;
+  }
+  @keyframes dkPulse {
+    0% { transform: scale(0.8); opacity: 0.75; }
+    100% { transform: scale(1.75); opacity: 0; }
+  }
+  .dk-hz-core {
+    width: 20px; height: 20px; border-radius: 999px;
+    border: 2px solid #FFFFFF; color: #FFFFFF;
+    font-size: 11px; font-weight: 900;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+  }
+  .dk-hz-core.sel { transform: scale(1.2); box-shadow: 0 0 0 3px rgba(255,255,255,0.85), 0 3px 10px rgba(0,0,0,0.45); }
+  .dk-hz-dist {
+    margin-top: 2px; padding: 1px 5px; border-radius: 999px;
+    font-size: 9px; font-weight: 800; line-height: 11px;
+    background: rgba(15,23,42,0.88); color: #FFFFFF;
+    font-variant-numeric: tabular-nums;
+  }
+</style>
+</head>
+<body class="${initialIsDark ? "dark" : "light"}">
+<div id="map"></div>
+<div id="fallback"><canvas id="fbCanvas"></canvas></div>
+<script>
+(function() {
+  var STYLE_URL = ${safeStyleUrl};
+  var isDark = ${safeIsDark};
+  var centerLat = ${safeLat};
+  var centerLon = ${safeLon};
+  var latestPayload = null;
+  var map = null;
+  var mapReady = false;
+  var usingFallbackStyle = false;
+  var usingCanvasFallback = false;
+  var driverMarker = null;
+  var vehicleMarkers = [];
+  var hazardMarkers = [];
+
+  function makeInlineStyle(dark) {
+    return {
+      version: 8,
+      sources: {},
+      layers: [
+        {
+          id: "dk-bg",
+          type: "background",
+          paint: {
+            "background-color": dark ? "#0B111E" : "#EEF4F2"
+          }
+        }
+      ]
+    };
+  }
+
+  function makeHeatGeoJson(vehicles) {
+    return {
+      type: "FeatureCollection",
+      features: (vehicles || []).map(function(v) {
+        return {
+          type: "Feature",
+          geometry: { type: "Point", coordinates: [v.lon, v.lat] },
+          properties: {
+            weight: v.ahead ? 1.0 : 0.65
+          }
+        };
+      })
+    };
+  }
+
+  function makeRingsGeoJson(lat, lon, maxM) {
+    var radii = [300, 600, maxM || 900];
+    var features = [];
+    var R = 6371000;
+    for (var i = 0; i < radii.length; i++) {
+      var r = radii[i];
+      var coords = [];
+      for (var deg = 0; deg <= 360; deg += 10) {
+        var rad = (deg * Math.PI) / 180;
+        var dLat = (r * Math.cos(rad)) / R;
+        var dLon = (r * Math.sin(rad)) / (R * Math.cos((lat * Math.PI) / 180));
+        coords.push([lon + (dLon * 180) / Math.PI, lat + (dLat * 180) / Math.PI]);
+      }
+      features.push({
+        type: "Feature",
+        geometry: { type: "LineString", coordinates: coords },
+        properties: { radius: r, close: r === 300 ? 1 : 0 }
+      });
+    }
+    return { type: "FeatureCollection", features: features };
+  }
+
+  function ensureDataLayers() {
+    if (!map) return;
+    var emptyFC = { type: "FeatureCollection", features: [] };
+
+    if (!map.getSource("dk-rings-src")) {
+      map.addSource("dk-rings-src", { type: "geojson", data: emptyFC });
+    }
+    if (!map.getLayer("dk-rings-layer")) {
+      map.addLayer({
+        id: "dk-rings-layer",
+        type: "line",
+        source: "dk-rings-src",
+        paint: {
+          "line-color": [
+            "case",
+            ["==", ["get", "close"], 1],
+            isDark ? "rgba(16,185,129,0.45)" : "rgba(5,150,105,0.42)",
+            isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.16)"
+          ],
+          "line-width": ["case", ["==", ["get", "close"], 1], 1.5, 1],
+          "line-dasharray": [2, 2]
+        }
+      });
+    }
+
+    if (!map.getSource("dk-heat-src")) {
+      map.addSource("dk-heat-src", { type: "geojson", data: emptyFC });
+    }
+    if (!map.getLayer("dk-traffic-heat")) {
+      map.addLayer({
+        id: "dk-traffic-heat",
+        type: "heatmap",
+        source: "dk-heat-src",
+        maxzoom: 19,
+        paint: {
+          "heatmap-weight": ["coalesce", ["get", "weight"], 0.8],
+          "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 11, 0.8, 16, 1.8],
+          "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 11, 18, 15, 34, 17, 48],
+          "heatmap-opacity": 0.78,
+          "heatmap-color": [
+            "interpolate", ["linear"], ["heatmap-density"],
+            0, "rgba(14,165,233,0)",
+            0.25, "rgba(56,189,248,0.45)",
+            0.55, "rgba(251,191,36,0.72)",
+            0.8, "rgba(249,115,22,0.85)",
+            1, "rgba(239,68,68,0.92)"
+          ]
+        }
+      });
+    }
+  }
+
+  function clearMarkers(list) {
+    while (list.length) {
+      try { list.pop().remove(); } catch (e) {}
+    }
+  }
+
+  function drawCanvasFallback(payload) {
+    var fb = document.getElementById("fallback");
+    var mapEl = document.getElementById("map");
+    if (mapEl) mapEl.style.display = "none";
+    if (fb) fb.style.display = "flex";
+    var canvas = document.getElementById("fbCanvas");
+    if (!canvas) return;
+    var dpr = window.devicePixelRatio || 1;
+    var w = fb.clientWidth || 320;
+    var h = fb.clientHeight || 260;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    var ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.scale(dpr, dpr);
+
+    ctx.fillStyle = payload.isDark ? "#0B111E" : "#EEF4F2";
+    ctx.fillRect(0, 0, w, h);
+
+    var cx = w / 2;
+    var cy = h / 2;
+    var maxR = Math.min(w, h) * 0.44;
+    var range = Math.max(payload.maxRangeM || 900, 600);
+    var hdg = payload.heading || 0;
+
+    function project(lat, lon, distM) {
+      var toRad = Math.PI / 180;
+      var dLat = (lat - payload.lat) * toRad;
+      var dLon = (lon - payload.lon) * toRad;
+      var y = Math.sin(dLon) * Math.cos(lat * toRad);
+      var x = Math.cos(payload.lat * toRad) * Math.sin(lat * toRad) - Math.sin(payload.lat * toRad) * Math.cos(lat * toRad) * Math.cos(dLon);
+      var brg = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+      var rel = ((brg - hdg) % 360 + 360) % 360;
+      var rad = rel * toRad;
+      var r = Math.min(Math.max(distM / range, 0.1), 0.96) * maxR;
+      return { x: cx + Math.sin(rad) * r, y: cy - Math.cos(rad) * r };
+    }
+
+    [300, 600, range].forEach(function(rm, idx) {
+      var r = (rm / range) * maxR;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.strokeStyle = idx === 0
+        ? (payload.isDark ? "rgba(16,185,129,0.45)" : "rgba(5,150,105,0.4)")
+        : (payload.isDark ? "rgba(148,163,184,0.22)" : "rgba(15,23,42,0.14)");
+      ctx.lineWidth = idx === 0 ? 1.5 : 1;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    });
+
+    (payload.heatVehicles || []).forEach(function(v) {
+      var p = project(v.lat, v.lon, v.distanceM);
+      var grad = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 32);
+      grad.addColorStop(0, "rgba(249,115,22,0.45)");
+      grad.addColorStop(0.5, "rgba(251,191,36,0.25)");
+      grad.addColorStop(1, "rgba(14,165,233,0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 32, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+    ctx.fillStyle = "#059669";
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#FFFFFF";
+    ctx.stroke();
+
+    (payload.closeVehicles || []).forEach(function(v) {
+      var p = project(v.lat, v.lon, v.distanceM);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 9, 0, Math.PI * 2);
+      ctx.fillStyle = v.ahead ? "#059669" : "#64748B";
+      ctx.fill();
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 9px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(v.code, p.x, p.y + 0.5);
+    });
+
+    (payload.hazards || []).forEach(function(hz) {
+      var p = project(hz.lat, hz.lon, hz.distanceM);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 10, 0, Math.PI * 2);
+      ctx.fillStyle = hz.color;
+      ctx.fill();
+      ctx.strokeStyle = "#FFFFFF";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = "#FFFFFF";
+      ctx.font = "bold 11px sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("!", p.x, p.y + 0.5);
+    });
+  }
+
+  function applyPayload(payload) {
+    latestPayload = payload;
+    isDark = !!payload.isDark;
+    document.body.className = isDark ? "dark" : "light";
+
+    if (usingCanvasFallback) {
+      drawCanvasFallback(payload);
+      return;
+    }
+
+    if (!map || !mapReady) {
+      return;
+    }
+
+    ensureDataLayers();
+
+    if (usingFallbackStyle && map.getLayer("dk-bg")) {
+      map.setPaintProperty("dk-bg", "background-color", isDark ? "#0B111E" : "#EEF4F2");
+    }
+
+    var ringsSrc = map.getSource("dk-rings-src");
+    if (ringsSrc) {
+      ringsSrc.setData(makeRingsGeoJson(payload.lat, payload.lon, payload.maxRangeM));
+    }
+
+    var heatSrc = map.getSource("dk-heat-src");
+    if (heatSrc) {
+      heatSrc.setData(makeHeatGeoJson(payload.heatVehicles));
+    }
+
+    // Center smoothly if driver moved
+    var distMoved = Math.abs(payload.lat - centerLat) + Math.abs(payload.lon - centerLon);
+    if (distMoved > 0.00008) {
+      centerLat = payload.lat;
+      centerLon = payload.lon;
+      map.easeTo({ center: [payload.lon, payload.lat], duration: 450 });
+    }
+
+    // Driver marker
+    var rot = payload.heading === null ? 0 : payload.heading;
+    if (!driverMarker) {
+      var el = document.createElement("div");
+      el.className = "dk-driver";
+      el.innerHTML = '<div class="dk-driver-halo"></div><div class="dk-driver-core" id="dk-driver-arrow"><svg width="13" height="13" viewBox="0 0 24 24" fill="none"><path d="M12 3L20 20L12 16L4 20L12 3Z" fill="#FFFFFF"/></svg></div>';
+      driverMarker = new maplibregl.Marker({ element: el, anchor: "center" })
+        .setLngLat([payload.lon, payload.lat])
+        .addTo(map);
+    } else {
+      driverMarker.setLngLat([payload.lon, payload.lat]);
+    }
+    var arrow = document.getElementById("dk-driver-arrow");
+    if (arrow) {
+      arrow.style.transform = "rotate(" + rot + "deg)";
+    }
+
+    // Close moving vehicles (<=300m)
+    clearMarkers(vehicleMarkers);
+    var closeList = payload.closeVehicles || [];
+    for (var i = 0; i < closeList.length; i++) {
+      var v = closeList[i];
+      var vel = document.createElement("div");
+      vel.className = "dk-veh";
+      var bg = v.ahead ? "#059669" : "#64748B";
+      vel.innerHTML =
+        '<div class="dk-veh-dot" style="background:' + bg + ';">' + v.code + '</div>' +
+        '<div class="dk-veh-dist">' + Math.round(v.distanceM) + 'm</div>';
+      vehicleMarkers.push(
+        new maplibregl.Marker({ element: vel, anchor: "center" })
+          .setLngLat([v.lon, v.lat])
+          .addTo(map)
+      );
+    }
+
+    // Active hazards
+    clearMarkers(hazardMarkers);
+    var hzList = payload.hazards || [];
+    for (var j = 0; j < hzList.length; j++) {
+      (function(hz) {
+        var hel = document.createElement("div");
+        hel.className = "dk-hz";
+        hel.innerHTML =
+          '<div class="dk-hz-wrap">' +
+          '<div class="dk-hz-pulse" style="background:' + hz.color + '55;"></div>' +
+          '<div class="dk-hz-core' + (hz.selected ? " sel" : "") + '" style="background:' + hz.color + ';">!</div>' +
+          '</div>' +
+          '<div class="dk-hz-dist">' + Math.round(hz.distanceM) + 'm</div>';
+        hel.addEventListener("click", function() {
+          if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: "selectHazard", hazardId: hz.hazardId }));
+          }
+        });
+        hazardMarkers.push(
+          new maplibregl.Marker({ element: hel, anchor: "center" })
+            .setLngLat([hz.lon, hz.lat])
+            .addTo(map)
+        );
+      })(hzList[j]);
+    }
+  }
+
+  window.__dkUpdate = applyPayload;
+
+  if (typeof maplibregl === "undefined") {
+    usingCanvasFallback = true;
+    drawCanvasFallback({
+      isDark: isDark,
+      lat: centerLat,
+      lon: centerLon,
+      heading: 0,
+      maxRangeM: 900,
+      closeVehicles: [],
+      heatVehicles: [],
+      hazards: []
+    });
+    return;
+  }
+
+  try {
+    var startStyle = STYLE_URL ? STYLE_URL : makeInlineStyle(isDark);
+    usingFallbackStyle = !STYLE_URL;
+
+    map = new maplibregl.Map({
+      container: "map",
+      style: startStyle,
+      center: [centerLon, centerLat],
+      zoom: 14.3,
+      attributionControl: false,
+      pitchWithRotate: false,
+      dragRotate: false
+    });
+
+    map.on("load", function() {
+      mapReady = true;
+      ensureDataLayers();
+      if (latestPayload) applyPayload(latestPayload);
+    });
+
+    map.on("styledata", function() {
+      if (mapReady) ensureDataLayers();
+    });
+
+    map.on("error", function() {
+      if (!usingFallbackStyle && !mapReady) {
+        usingFallbackStyle = true;
+        try {
+          map.setStyle(makeInlineStyle(isDark));
+          map.once("style.load", function() {
+            mapReady = true;
+            ensureDataLayers();
+            if (latestPayload) applyPayload(latestPayload);
+          });
+        } catch (err) {
+          usingCanvasFallback = true;
+          if (latestPayload) drawCanvasFallback(latestPayload);
+        }
+      }
+    });
+  } catch (e) {
+    usingCanvasFallback = true;
+    if (latestPayload) drawCanvasFallback(latestPayload);
+  }
+})();
+</script>
+</body>
+</html>`;
+}
+
 export function RoadAheadModal({
   visible,
   onClose,
@@ -117,18 +703,46 @@ export function RoadAheadModal({
   const { theme, uiLang, t } = usePreferences();
   const isDark = theme.mode === "dark";
 
-  const radarSize = Math.round(
-    Math.max(220, Math.min(width - 48, height * 0.44, 320))
+  const webViewRef = useRef<WebView<{}> | null>(null);
+  const initialThemeRef = useRef(isDark);
+  const initialCenterRef = useRef({
+    lat: serviceState.telemetry.lat,
+    lon: serviceState.telemetry.lon,
+  });
+
+  const mapHeight = Math.round(
+    Math.max(220, Math.min(height * 0.42, 320))
   );
+  const webRadarSize = Math.round(
+    Math.max(210, Math.min(width - 48, mapHeight, 300))
+  );
+
   const styles = useMemo(
-    () => createStyles(theme, radarSize),
-    [theme, radarSize]
+    () => createStyles(theme, mapHeight, webRadarSize),
+    [theme, mapHeight, webRadarSize]
   );
 
   const sortedHazards = useMemo(
-    () =>
-      [...serviceState.hazards].sort((a, b) => a.distanceM - b.distanceM),
+    () => [...serviceState.hazards].sort((a, b) => a.distanceM - b.distanceM),
     [serviceState.hazards]
+  );
+
+  const closeVehicles = useMemo(
+    () =>
+      serviceState.traffic
+        .filter((v) => v.distanceM <= CLOSE_VEHICLE_RADIUS_M)
+        .sort((a, b) => a.distanceM - b.distanceM),
+    [serviceState.traffic]
+  );
+
+  const heatVehicles = useMemo(
+    () =>
+      serviceState.traffic.filter(
+        (v) =>
+          v.distanceM > CLOSE_VEHICLE_RADIUS_M &&
+          v.distanceM <= MAX_TRAFFIC_RADIUS_M
+      ),
+    [serviceState.traffic]
   );
 
   const [selectedHazardId, setSelectedHazardId] = useState<string | null>(null);
@@ -150,19 +764,14 @@ export function RoadAheadModal({
     });
   }, [visible, sortedHazards]);
 
-  const maxRangeM = Math.max(serviceState.config.alertRadiusM || 1000, 500);
-  const halfRangeM = Math.round(maxRangeM * 0.5);
+  const maxRangeM = Math.max(
+    serviceState.config.trafficRadiusM ?? MAX_TRAFFIC_RADIUS_M,
+    serviceState.config.alertRadiusM || 900,
+    600
+  );
   const driverHeading = serviceState.telemetry.heading;
   const headingKnown = driverHeading !== null;
   const headingOffset = driverHeading ?? 0;
-  const fovHalfDeg = Math.min(
-    Math.max(serviceState.config.headingToleranceDeg || 35, 15),
-    65
-  );
-  const fovScaleX = Math.tan((fovHalfDeg * Math.PI) / 180);
-  const fovDiamondSide = radarSize * 0.85;
-  const fovDiamondMarginTop =
-    radarSize / 2 - (fovDiamondSide * (1 + Math.SQRT2)) / 2;
 
   const selectedHazard = useMemo(
     () =>
@@ -172,37 +781,153 @@ export function RoadAheadModal({
     [sortedHazards, selectedHazardId]
   );
 
-  const plottedHazards = useMemo(() => {
-    const center = radarSize / 2;
-    const maxPx = center;
-    return sortedHazards.map((hz) => {
-      const trueBearing = computeBearingDeg(
-        serviceState.telemetry.lat,
-        serviceState.telemetry.lon,
-        hz.lat,
-        hz.lon
-      );
-      const relativeBearing = ((trueBearing - headingOffset) % 360 + 360) % 360;
-      const rad = (relativeBearing * Math.PI) / 180;
-      const normDist = Math.min(Math.max(hz.distanceM / maxRangeM, 0.12), 0.92);
-      const distPx = normDist * maxPx;
-      const x = center + Math.sin(rad) * distPx;
-      const y = center - Math.cos(rad) * distPx;
-      return { hazard: hz, x, y, visual: getHazardVisual(hz) };
-    });
-  }, [
-    sortedHazards,
-    radarSize,
-    serviceState.telemetry.lat,
-    serviceState.telemetry.lon,
-    headingOffset,
-    maxRangeM,
-  ]);
+  const mapHtml = useMemo(
+    () =>
+      buildMapHtml(
+        MAP_STYLE_URL,
+        initialThemeRef.current,
+        initialCenterRef.current.lat,
+        initialCenterRef.current.lon
+      ),
+    []
+  );
+
+  const mapPayload = useMemo<MapPayload>(
+    () => ({
+      isDark,
+      lat: serviceState.telemetry.lat,
+      lon: serviceState.telemetry.lon,
+      heading: serviceState.telemetry.heading,
+      maxRangeM,
+      closeVehicles: closeVehicles.map((v) => ({
+        lat: v.lat,
+        lon: v.lon,
+        heading: v.heading,
+        distanceM: v.distanceM,
+        ahead: v.ahead,
+        cls: v.cls,
+        code: getVehicleClassCode(v.cls),
+        speed: v.speed,
+      })),
+      heatVehicles: heatVehicles.map((v) => ({
+        lat: v.lat,
+        lon: v.lon,
+        distanceM: v.distanceM,
+        ahead: v.ahead,
+      })),
+      hazards: sortedHazards.map((hz) => ({
+        hazardId: hz.hazardId,
+        kind: hz.kind,
+        lat: hz.lat,
+        lon: hz.lon,
+        distanceM: hz.distanceM,
+        color: getHazardVisual(hz).color,
+        label: getHazardLabel(hz, t, uiLang),
+        selected: selectedHazard?.hazardId === hz.hazardId,
+      })),
+      youLabel: t.radar.you,
+    }),
+    [
+      isDark,
+      serviceState.telemetry.lat,
+      serviceState.telemetry.lon,
+      serviceState.telemetry.heading,
+      maxRangeM,
+      closeVehicles,
+      heatVehicles,
+      sortedHazards,
+      selectedHazard,
+      t,
+      uiLang,
+    ]
+  );
+
+  const pushPayloadToWebView = useCallback(
+    (payload: MapPayload) => {
+      if (Platform.OS === "web" || !webViewRef.current) {
+        return;
+      }
+      const js = `window.__dkUpdate && window.__dkUpdate(${escapeForInject(payload)}); true;`;
+      webViewRef.current.injectJavaScript(js);
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!visible || Platform.OS === "web") {
+      return;
+    }
+    pushPayloadToWebView(mapPayload);
+  }, [visible, mapPayload, pushPayloadToWebView]);
+
+  const handleWebViewMessage = useCallback((event: WebViewMessageEvent) => {
+    try {
+      const msg = JSON.parse(event.nativeEvent.data) as {
+        type?: unknown;
+        hazardId?: unknown;
+      };
+      if (msg.type === "selectHazard" && typeof msg.hazardId === "string") {
+        triggerSelectionHaptic();
+        setSelectedHazardId(msg.hazardId);
+      }
+    } catch {
+      // Ignore malformed WebView messages
+    }
+  }, []);
 
   const handleSelectHazard = (hazardId: string) => {
     triggerSelectionHaptic();
     setSelectedHazardId(hazardId);
   };
+
+  // Polar positions for the web fallback preview panel
+  const webPlot = useMemo(() => {
+    const center = webRadarSize / 2;
+    const project = (lat: number, lon: number, distM: number) => {
+      const trueBearing = computeBearingDeg(
+        serviceState.telemetry.lat,
+        serviceState.telemetry.lon,
+        lat,
+        lon
+      );
+      const rel = ((trueBearing - headingOffset) % 360 + 360) % 360;
+      const rad = (rel * Math.PI) / 180;
+      const normDist = Math.min(Math.max(distM / maxRangeM, 0.12), 0.92);
+      const r = normDist * center;
+      return {
+        x: center + Math.sin(rad) * r,
+        y: center - Math.cos(rad) * r,
+      };
+    };
+
+    return {
+      heat: heatVehicles.map((v, idx) => ({
+        key: `heat-${idx}`,
+        ...project(v.lat, v.lon, v.distanceM),
+      })),
+      vehicles: closeVehicles.map((v, idx) => ({
+        key: `veh-${idx}`,
+        vehicle: v,
+        ...project(v.lat, v.lon, v.distanceM),
+      })),
+      hazards: sortedHazards.map((hz) => ({
+        hazard: hz,
+        visual: getHazardVisual(hz),
+        ...project(hz.lat, hz.lon, hz.distanceM),
+      })),
+    };
+  }, [
+    webRadarSize,
+    serviceState.telemetry.lat,
+    serviceState.telemetry.lon,
+    headingOffset,
+    maxRangeM,
+    heatVehicles,
+    closeVehicles,
+    sortedHazards,
+  ]);
+
+  const hasListContent = sortedHazards.length > 0 || closeVehicles.length > 0;
 
   return (
     <Modal
@@ -259,7 +984,7 @@ export function RoadAheadModal({
             </Pressable>
           </View>
 
-          {/* Protocol v1.1 Privacy Guarantee Strip */}
+          {/* Protocol v1.2 Honest Privacy Strip */}
           <View style={styles.privacyStrip}>
             <Ionicons
               name="shield-checkmark-outline"
@@ -270,186 +995,188 @@ export function RoadAheadModal({
             <Text style={styles.privacyText}>{t.radar.privacyNote}</Text>
           </View>
 
-          {/* Polar Distance Radar */}
-          <View style={styles.radarContainer}>
-            <View style={styles.radarCircle}>
-              {/* Subtle Inner 25% & 75% Guide Rings */}
-              <View
-                style={[
-                  styles.radarRing,
-                  {
-                    width: radarSize * 0.75,
-                    height: radarSize * 0.75,
-                    borderRadius: radarSize * 0.375,
-                    borderColor: isDark
-                      ? "rgba(148, 163, 184, 0.12)"
-                      : "rgba(15, 23, 42, 0.08)",
-                  },
-                ]}
+          {/* Hybrid Real Map + Density Heatmap Container */}
+          <View style={styles.mapFrame}>
+            {Platform.OS !== "web" ? (
+              <WebView<{}>
+                ref={webViewRef}
+                originWhitelist={["*"]}
+                source={{ html: mapHtml }}
+                style={styles.webView}
+                javaScriptEnabled
+                domStorageEnabled
+                scrollEnabled={false}
+                overScrollMode="never"
+                showsHorizontalScrollIndicator={false}
+                showsVerticalScrollIndicator={false}
+                onLoadEnd={() => pushPayloadToWebView(mapPayload)}
+                onMessage={handleWebViewMessage}
               />
-              {/* 50% Distance Ring */}
-              <View
-                style={[
-                  styles.radarRing,
-                  {
-                    width: radarSize * 0.5,
-                    height: radarSize * 0.5,
-                    borderRadius: radarSize * 0.25,
-                    borderColor: isDark
-                      ? "rgba(16, 185, 129, 0.26)"
-                      : "rgba(5, 150, 105, 0.22)",
-                  },
-                ]}
-              />
-              {/* 25% Distance Ring */}
-              <View
-                style={[
-                  styles.radarRing,
-                  {
-                    width: radarSize * 0.25,
-                    height: radarSize * 0.25,
-                    borderRadius: radarSize * 0.125,
-                    borderColor: isDark
-                      ? "rgba(148, 163, 184, 0.14)"
-                      : "rgba(15, 23, 42, 0.09)",
-                  },
-                ]}
-              />
-
-              {/* Crosshair Axes */}
-              <View style={styles.axisVertical} />
-              <View style={styles.axisHorizontal} />
-
-              {/* Forward FOV Cone Boundary Lines & Soft Glow */}
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.fovLineRotator,
-                  { transform: [{ rotate: `${-fovHalfDeg}deg` }] },
-                ]}
-              >
-                <View style={styles.fovLineHalf} />
-              </View>
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.fovLineRotator,
-                  { transform: [{ rotate: `${fovHalfDeg}deg` }] },
-                ]}
-              >
-                <View style={styles.fovLineHalf} />
-              </View>
-              <View pointerEvents="none" style={styles.fovConeFillWrap}>
-                <View
-                  style={[
-                    styles.fovConeFill,
-                    {
-                      width: fovDiamondSide,
-                      height: fovDiamondSide,
-                      marginTop: fovDiamondMarginTop,
-                      transform: [{ scaleX: fovScaleX }, { rotate: "45deg" }],
-                    },
-                  ]}
-                />
-              </View>
-
-              {/* Ahead Axis Pill */}
-              <View style={styles.aheadBadge}>
-                <Text style={styles.aheadBadgeText}>{t.radar.aheadLabel}</Text>
-              </View>
-
-              {/* Range Ring Labels */}
-              <Text style={styles.outerRangeLabel}>
-                {Math.round(maxRangeM)}
-                {t.driving.metersUnit}
-              </Text>
-              <Text style={styles.midRangeLabel}>
-                {halfRangeM}
-                {t.driving.metersUnit}
-              </Text>
-
-              {/* Driver Center Chevron Badge */}
-              <View style={styles.driverAnchor}>
-                <View style={styles.driverHalo} />
-                <View style={styles.driverCore}>
-                  <Ionicons name="arrow-up" size={14} color="#FFFFFF" />
-                </View>
-                <Text style={styles.driverYouLabel}>{t.radar.you}</Text>
-              </View>
-
-              {/* Real Hazard Pins (100% Protocol v1.1 — no fake vehicle pins) */}
-              {plottedHazards.map(({ hazard, x, y, visual }) => {
-                const isSelected = selectedHazard?.hazardId === hazard.hazardId;
-                return (
-                  <Pressable
-                    key={hazard.hazardId}
-                    onPress={() => handleSelectHazard(hazard.hazardId)}
-                    hitSlop={8}
+            ) : (
+              <View style={styles.webFallbackWrap}>
+                <View style={styles.radarCircle}>
+                  <View
                     style={[
-                      styles.hazardPinSlot,
+                      styles.radarRing,
                       {
-                        left: x - 34,
-                        top: y - 16,
-                        zIndex: isSelected ? 20 : 10,
+                        width: webRadarSize * 0.66,
+                        height: webRadarSize * 0.66,
+                        borderRadius: webRadarSize * 0.33,
+                        borderColor: isDark
+                          ? "rgba(148, 163, 184, 0.18)"
+                          : "rgba(15, 23, 42, 0.12)",
                       },
                     ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${getHazardLabel(hazard, t, uiLang)} ${Math.round(hazard.distanceM)}${t.driving.metersUnit}`}
-                  >
-                    <View style={styles.pinCenterStack}>
+                  />
+                  <View
+                    style={[
+                      styles.radarRing,
+                      {
+                        width: webRadarSize * 0.34,
+                        height: webRadarSize * 0.34,
+                        borderRadius: webRadarSize * 0.17,
+                        borderColor: isDark
+                          ? "rgba(16, 185, 129, 0.42)"
+                          : "rgba(5, 150, 105, 0.36)",
+                      },
+                    ]}
+                  />
+                  <View style={styles.axisVertical} />
+                  <View style={styles.axisHorizontal} />
+
+                  {/* Heatmap Density Glows (300-900m) */}
+                  {webPlot.heat.map((h) => (
+                    <View
+                      key={h.key}
+                      pointerEvents="none"
+                      style={[
+                        styles.webHeatBlob,
+                        { left: h.x - 24, top: h.y - 24 },
+                      ]}
+                    />
+                  ))}
+
+                  {/* Driver Arrow */}
+                  <View style={styles.driverAnchor}>
+                    <View style={styles.driverCore}>
+                      <Ionicons name="arrow-up" size={13} color="#FFFFFF" />
+                    </View>
+                  </View>
+
+                  {/* Close Moving Vehicles (<=300m) */}
+                  {webPlot.vehicles.map(({ key, vehicle, x, y }) => (
+                    <View
+                      key={key}
+                      style={[
+                        styles.webVehicleSlot,
+                        { left: x - 18, top: y - 10 },
+                      ]}
+                    >
                       <View
                         style={[
-                          styles.pinGlow,
+                          styles.webVehicleDot,
                           {
-                            backgroundColor: visual.glow,
-                            transform: [{ scale: isSelected ? 1.25 : 1 }],
-                          },
-                        ]}
-                      />
-                      <View
-                        style={[
-                          styles.pinCore,
-                          {
-                            backgroundColor: visual.color,
-                            borderColor: isSelected ? "#FFFFFF" : "rgba(255,255,255,0.75)",
-                            borderWidth: isSelected ? 2.5 : 1.5,
+                            backgroundColor: vehicle.ahead
+                              ? "#059669"
+                              : "#64748B",
                           },
                         ]}
                       >
-                        <Ionicons name={visual.icon} size={13} color="#FFFFFF" />
+                        <Text style={styles.webVehicleCode}>
+                          {getVehicleClassCode(vehicle.cls)}
+                        </Text>
                       </View>
-                    </View>
-                    <View
-                      style={[
-                        styles.pinDistPill,
-                        isSelected && styles.pinDistPillSelected,
-                      ]}
-                    >
-                      <Text style={styles.pinDistText}>
-                        {Math.round(hazard.distanceM)}
-                        {t.driving.metersUnit}
+                      <Text style={styles.webMiniDist}>
+                        {Math.round(vehicle.distanceM)}m
                       </Text>
                     </View>
-                  </Pressable>
-                );
-              })}
+                  ))}
 
-              {/* Empty State Overlay inside bottom of radar */}
-              {sortedHazards.length === 0 && (
-                <View style={styles.emptyOverlay}>
-                  <Text style={styles.emptyTitle} numberOfLines={1}>
-                    {t.radar.noHazards}
-                  </Text>
-                  <Text style={styles.emptySub} numberOfLines={2}>
-                    {t.radar.noHazardsSub}
-                  </Text>
+                  {/* Active Hazard Pins */}
+                  {webPlot.hazards.map(({ hazard, visual, x, y }) => {
+                    const isSelected =
+                      selectedHazard?.hazardId === hazard.hazardId;
+                    return (
+                      <Pressable
+                        key={hazard.hazardId}
+                        onPress={() => handleSelectHazard(hazard.hazardId)}
+                        style={[
+                          styles.hazardPinSlot,
+                          {
+                            left: x - 26,
+                            top: y - 14,
+                            zIndex: isSelected ? 20 : 10,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.pinCore,
+                            {
+                              backgroundColor: visual.color,
+                              borderColor: "#FFFFFF",
+                              borderWidth: isSelected ? 2.5 : 1.5,
+                            },
+                          ]}
+                        >
+                          <Ionicons
+                            name={visual.icon}
+                            size={12}
+                            color="#FFFFFF"
+                          />
+                        </View>
+                        <View style={styles.pinDistPill}>
+                          <Text style={styles.pinDistText}>
+                            {Math.round(hazard.distanceM)}
+                            {t.driving.metersUnit}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
                 </View>
-              )}
+              </View>
+            )}
+
+            {/* Mandatory OSM + Amazon Location Service Attribution Badge */}
+            <View pointerEvents="none" style={styles.attributionBadge}>
+              <Text style={styles.attributionText} numberOfLines={1}>
+                {t.radar.attribution}
+              </Text>
             </View>
           </View>
 
-          {/* Selected Hazard Inspection & Compact Scrollable List */}
-          {sortedHazards.length > 0 ? (
+          {/* Compact Hybrid Legend Strip */}
+          <View style={styles.legendStrip}>
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: "#059669" }]} />
+              <Text style={styles.legendText} numberOfLines={1}>
+                {t.radar.closeVehicles}
+              </Text>
+            </View>
+
+            <View style={styles.legendItem}>
+              <LinearGradient
+                colors={["#38BDF8", "#FBBF24", "#EF4444"]}
+                start={{ x: 0, y: 0.5 }}
+                end={{ x: 1, y: 0.5 }}
+                style={styles.legendHeatBar}
+              />
+              <Text style={styles.legendText} numberOfLines={1}>
+                {t.radar.heatmapLegend}
+              </Text>
+            </View>
+
+            <View style={styles.legendItem}>
+              <View style={[styles.legendDot, { backgroundColor: "#EF4444" }]} />
+              <Text style={styles.legendText} numberOfLines={1}>
+                {uiLang === "hi" ? "खतरे" : "Hazards"}
+              </Text>
+            </View>
+          </View>
+
+          {/* Selected Hazard & Compact Nearest Vehicles / Hazards List */}
+          {hasListContent ? (
             <View style={styles.listSection}>
               {selectedHazard && (
                 <View style={styles.detailCard}>
@@ -539,6 +1266,40 @@ export function RoadAheadModal({
                     </Pressable>
                   );
                 })}
+
+                {closeVehicles.slice(0, 6).map((v: TrafficVehicle, idx) => (
+                  <View key={`close-${idx}`} style={styles.vehicleRow}>
+                    <View
+                      style={[
+                        styles.vehicleRowBadge,
+                        {
+                          backgroundColor: v.ahead
+                            ? theme.accentBg
+                            : theme.surfaceMuted,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={getVehicleClassIcon(v.cls)}
+                        size={14}
+                        color={v.ahead ? theme.accent : theme.textSecondary}
+                      />
+                    </View>
+                    <View style={styles.hazardRowTextCol}>
+                      <Text style={styles.hazardRowTitle} numberOfLines={1}>
+                        {getVehicleClassLabel(v.cls, t)}
+                        {v.ahead ? ` · ${t.radar.aheadLabel}` : ""}
+                      </Text>
+                      <Text style={styles.hazardRowMeta} numberOfLines={1}>
+                        {Math.round(v.speed * 3.6)} {t.driving.kmh}
+                      </Text>
+                    </View>
+                    <Text style={styles.hazardRowDist}>
+                      {Math.round(v.distanceM)}
+                      {t.driving.metersUnit}
+                    </Text>
+                  </View>
+                ))}
               </ScrollView>
             </View>
           ) : (
@@ -548,9 +1309,7 @@ export function RoadAheadModal({
                 size={18}
                 color={theme.accent}
               />
-              <Text style={styles.clearFooterText}>
-                {t.radar.noHazards}
-              </Text>
+              <Text style={styles.clearFooterText}>{t.radar.noHazards}</Text>
             </View>
           )}
         </View>
@@ -559,9 +1318,13 @@ export function RoadAheadModal({
   );
 }
 
-function createStyles(theme: AppTheme, radarSize: number) {
+function createStyles(
+  theme: AppTheme,
+  mapHeight: number,
+  webRadarSize: number
+) {
   const isDark = theme.mode === "dark";
-  const center = radarSize / 2;
+  const center = webRadarSize / 2;
 
   return StyleSheet.create({
     modalRoot: {
@@ -584,7 +1347,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
       borderTopWidth: isDark ? 1 : 0,
       borderColor: theme.border,
       paddingHorizontal: 20,
-      gap: 12,
+      gap: 10,
       ...Platform.select({
         ios: {
           shadowColor: "#000000",
@@ -664,7 +1427,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
       borderWidth: 1,
       borderColor: theme.border,
       paddingHorizontal: 11,
-      paddingVertical: 8,
+      paddingVertical: 7,
     },
     privacyIcon: {
       flexShrink: 0,
@@ -672,20 +1435,89 @@ function createStyles(theme: AppTheme, radarSize: number) {
     privacyText: {
       flex: 1,
       fontSize: 11.5,
-      lineHeight: 15.5,
+      lineHeight: 15,
       fontWeight: "500",
       color: theme.textSecondary,
     },
-    radarContainer: {
+    mapFrame: {
+      height: mapHeight,
+      borderRadius: 18,
+      overflow: "hidden",
+      borderWidth: 1,
+      borderColor: theme.borderStrong,
+      backgroundColor: isDark ? "#0B111E" : "#EEF4F2",
+      position: "relative",
+    },
+    webView: {
+      flex: 1,
+      backgroundColor: "transparent",
+    },
+    attributionBadge: {
+      position: "absolute",
+      left: 8,
+      bottom: 8,
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: 6,
+      backgroundColor: isDark
+        ? "rgba(11, 18, 32, 0.78)"
+        : "rgba(255, 255, 255, 0.86)",
+      borderWidth: 1,
+      borderColor: isDark
+        ? "rgba(148, 163, 184, 0.25)"
+        : "rgba(15, 23, 42, 0.12)",
+      maxWidth: "90%",
+    },
+    attributionText: {
+      fontSize: 9,
+      fontWeight: "600",
+      color: isDark ? "#CBD5E1" : "#334155",
+    },
+    legendStrip: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 10,
+      backgroundColor: theme.surfaceMuted,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    legendItem: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 5,
+    },
+    legendDot: {
+      width: 9,
+      height: 9,
+      borderRadius: 4.5,
+      borderWidth: 1.5,
+      borderColor: "#FFFFFF",
+    },
+    legendHeatBar: {
+      width: 22,
+      height: 7,
+      borderRadius: 4,
+    },
+    legendText: {
+      fontSize: 10.5,
+      fontWeight: "700",
+      color: theme.textSecondary,
+    },
+    webFallbackWrap: {
+      flex: 1,
       alignItems: "center",
       justifyContent: "center",
-      paddingVertical: 4,
     },
     radarCircle: {
-      width: radarSize,
-      height: radarSize,
-      borderRadius: radarSize / 2,
-      backgroundColor: isDark ? "#0B111E" : "#F0F7F4",
+      width: webRadarSize,
+      height: webRadarSize,
+      borderRadius: webRadarSize / 2,
+      backgroundColor: isDark ? "#0B111E" : "#EEF4F2",
       borderWidth: 1.5,
       borderColor: isDark
         ? "rgba(16, 185, 129, 0.30)"
@@ -717,140 +1549,74 @@ function createStyles(theme: AppTheme, radarSize: number) {
         ? "rgba(148, 163, 184, 0.14)"
         : "rgba(15, 23, 42, 0.08)",
     },
-    fovLineRotator: {
+    webHeatBlob: {
       position: "absolute",
-      width: 1.5,
-      height: radarSize,
-      alignItems: "center",
-    },
-    fovLineHalf: {
-      width: 1.5,
-      height: center,
-      backgroundColor: isDark
-        ? "rgba(16, 185, 129, 0.28)"
-        : "rgba(5, 150, 105, 0.22)",
-    },
-    fovConeFillWrap: {
-      position: "absolute",
-      top: 0,
-      left: 0,
-      right: 0,
-      height: center,
-      alignItems: "center",
-      overflow: "hidden",
-    },
-    fovConeFill: {
-      backgroundColor: isDark
-        ? "rgba(16, 185, 129, 0.10)"
-        : "rgba(5, 150, 105, 0.08)",
-    },
-    aheadBadge: {
-      position: "absolute",
-      top: 8,
-      paddingHorizontal: 8,
-      paddingVertical: 2,
-      borderRadius: 999,
-      backgroundColor: isDark
-        ? "rgba(6, 43, 34, 0.88)"
-        : "rgba(255, 255, 255, 0.88)",
-      borderWidth: 1,
-      borderColor: isDark
-        ? "rgba(52, 211, 153, 0.3)"
-        : "rgba(5, 150, 105, 0.22)",
-    },
-    aheadBadgeText: {
-      fontSize: 9.5,
-      fontWeight: "800",
-      letterSpacing: 1,
-      color: theme.accent,
-    },
-    outerRangeLabel: {
-      position: "absolute",
-      top: 26,
-      fontSize: 10,
-      fontWeight: "700",
-      color: theme.textMuted,
-      fontVariant: ["tabular-nums"],
-    },
-    midRangeLabel: {
-      position: "absolute",
-      top: center * 0.5 + 3,
-      fontSize: 10,
-      fontWeight: "700",
-      color: theme.textMuted,
-      fontVariant: ["tabular-nums"],
+      width: 48,
+      height: 48,
+      borderRadius: 24,
+      backgroundColor: "rgba(249, 115, 22, 0.26)",
     },
     driverAnchor: {
       position: "absolute",
-      left: center - 24,
-      top: center - 16,
-      width: 48,
+      left: center - 14,
+      top: center - 14,
+      width: 28,
+      height: 28,
       alignItems: "center",
+      justifyContent: "center",
       zIndex: 5,
     },
-    driverHalo: {
-      position: "absolute",
-      top: -6,
-      width: 44,
-      height: 44,
-      borderRadius: 22,
-      backgroundColor: isDark
-        ? "rgba(16, 185, 129, 0.20)"
-        : "rgba(5, 150, 105, 0.16)",
-    },
     driverCore: {
-      width: 32,
-      height: 32,
-      borderRadius: 16,
+      width: 26,
+      height: 26,
+      borderRadius: 13,
       backgroundColor: theme.accent,
       borderWidth: 2,
       borderColor: "#FFFFFF",
       alignItems: "center",
       justifyContent: "center",
-      shadowColor: "#047857",
-      shadowOffset: { width: 0, height: 3 },
-      shadowOpacity: 0.4,
-      shadowRadius: 6,
-      elevation: 4,
     },
-    driverYouLabel: {
-      marginTop: 2,
-      fontSize: 9.5,
+    webVehicleSlot: {
+      position: "absolute",
+      width: 36,
+      alignItems: "center",
+      zIndex: 8,
+    },
+    webVehicleDot: {
+      width: 18,
+      height: 18,
+      borderRadius: 9,
+      borderWidth: 1.5,
+      borderColor: "#FFFFFF",
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    webVehicleCode: {
+      fontSize: 9,
       fontWeight: "800",
-      color: theme.textSecondary,
+      color: "#FFFFFF",
+    },
+    webMiniDist: {
+      fontSize: 8.5,
+      fontWeight: "700",
+      color: theme.textPrimary,
+      fontVariant: ["tabular-nums"],
     },
     hazardPinSlot: {
       position: "absolute",
-      width: 68,
+      width: 52,
       alignItems: "center",
-    },
-    pinCenterStack: {
-      width: 32,
-      height: 32,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    pinGlow: {
-      position: "absolute",
-      width: 32,
-      height: 32,
-      borderRadius: 16,
     },
     pinCore: {
-      width: 24,
-      height: 24,
-      borderRadius: 12,
+      width: 22,
+      height: 22,
+      borderRadius: 11,
       alignItems: "center",
       justifyContent: "center",
-      shadowColor: "#000000",
-      shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: 0.3,
-      shadowRadius: 4,
-      elevation: 4,
     },
     pinDistPill: {
       marginTop: 1,
-      paddingHorizontal: 5,
+      paddingHorizontal: 4,
       paddingVertical: 1,
       borderRadius: 999,
       backgroundColor: isDark
@@ -859,54 +1625,23 @@ function createStyles(theme: AppTheme, radarSize: number) {
       borderWidth: 1,
       borderColor: theme.borderStrong,
     },
-    pinDistPillSelected: {
-      borderColor: theme.accent,
-    },
     pinDistText: {
-      fontSize: 9.5,
+      fontSize: 9,
       fontWeight: "800",
       color: theme.textPrimary,
       fontVariant: ["tabular-nums"],
     },
-    emptyOverlay: {
-      position: "absolute",
-      bottom: 20,
-      left: 26,
-      right: 26,
-      alignItems: "center",
-      backgroundColor: isDark
-        ? "rgba(18, 23, 35, 0.88)"
-        : "rgba(255, 255, 255, 0.9)",
-      borderRadius: 14,
-      borderWidth: 1,
-      borderColor: theme.border,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
-      gap: 2,
-    },
-    emptyTitle: {
-      fontSize: 12.5,
-      fontWeight: "700",
-      color: theme.textPrimary,
-      textAlign: "center",
-    },
-    emptySub: {
-      fontSize: 10.5,
-      lineHeight: 14,
-      color: theme.textSecondary,
-      textAlign: "center",
-    },
     listSection: {
-      gap: 8,
+      gap: 7,
     },
     detailCard: {
       backgroundColor: isDark ? theme.surfaceMuted : "#F7F9FB",
-      borderRadius: 14,
+      borderRadius: 13,
       borderWidth: 1,
       borderColor: theme.borderStrong,
-      paddingHorizontal: 13,
-      paddingVertical: 10,
-      gap: 4,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      gap: 3,
     },
     detailTopRow: {
       flexDirection: "row",
@@ -927,13 +1662,13 @@ function createStyles(theme: AppTheme, radarSize: number) {
       borderRadius: 5,
     },
     detailTitle: {
-      fontSize: 14.5,
+      fontSize: 14,
       fontWeight: "800",
       color: theme.textPrimary,
       flexShrink: 1,
     },
     detailDistance: {
-      fontSize: 16,
+      fontSize: 15,
       fontWeight: "800",
       color: theme.textPrimary,
       fontVariant: ["tabular-nums"],
@@ -946,7 +1681,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
       gap: 8,
     },
     detailMetaText: {
-      fontSize: 12,
+      fontSize: 11.5,
       fontWeight: "600",
       color: theme.textSecondary,
       fontVariant: ["tabular-nums"],
@@ -968,7 +1703,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
       color: theme.textSecondary,
     },
     hazardList: {
-      maxHeight: 132,
+      maxHeight: 130,
     },
     hazardListContent: {
       gap: 6,
@@ -978,7 +1713,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
       alignItems: "center",
       gap: 10,
       paddingHorizontal: 12,
-      paddingVertical: 8,
+      paddingVertical: 7,
       borderRadius: 12,
       backgroundColor: theme.surface,
       borderWidth: 1,
@@ -993,23 +1728,41 @@ function createStyles(theme: AppTheme, radarSize: number) {
       height: 9,
       borderRadius: 4.5,
     },
+    vehicleRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 12,
+      backgroundColor: theme.surface,
+      borderWidth: 1,
+      borderColor: theme.border,
+    },
+    vehicleRowBadge: {
+      width: 24,
+      height: 24,
+      borderRadius: 8,
+      alignItems: "center",
+      justifyContent: "center",
+    },
     hazardRowTextCol: {
       flex: 1,
       minWidth: 0,
       gap: 1,
     },
     hazardRowTitle: {
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: "700",
       color: theme.textPrimary,
     },
     hazardRowMeta: {
-      fontSize: 11,
+      fontSize: 10.5,
       color: theme.textSecondary,
       fontVariant: ["tabular-nums"],
     },
     hazardRowDist: {
-      fontSize: 13.5,
+      fontSize: 13,
       fontWeight: "800",
       color: theme.textPrimary,
       fontVariant: ["tabular-nums"],
@@ -1019,7 +1772,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
       alignItems: "center",
       justifyContent: "center",
       gap: 7,
-      paddingVertical: 10,
+      paddingVertical: 9,
       paddingHorizontal: 14,
       borderRadius: 14,
       backgroundColor: theme.accentBg,
@@ -1029,7 +1782,7 @@ function createStyles(theme: AppTheme, radarSize: number) {
         : "rgba(5, 150, 105, 0.22)",
     },
     clearFooterText: {
-      fontSize: 13,
+      fontSize: 12.5,
       fontWeight: "700",
       color: theme.successText,
     },

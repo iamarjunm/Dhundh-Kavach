@@ -70,6 +70,10 @@ const ROAD_SCROLL_PX_PER_M = 3.8;
 
 interface ActiveBannerState {
   clipKey: string;
+  clipUrl?: string;
+  advisedSpeedKmh?: number;
+  timeToHazardS?: number;
+  marginRatio?: number;
   manualKind?: ManualKind;
   urgency: AlertUrgency;
   sourceVid: string;
@@ -347,19 +351,23 @@ export function HighwaySimulator({
     }
   }, []);
 
-  const triggerClipCue = useCallback((clipKey: string, dedupeKey?: string) => {
-    if (dedupeKey && lastPlayedKeyRef.current === dedupeKey) {
-      return;
-    }
-    if (dedupeKey) {
-      lastPlayedKeyRef.current = dedupeKey;
-    }
-    playClipAudio(clipKey, {
-      muted: false,
-      withSynthTone: true,
-      onPlayExternal: onPlayClipRef.current,
-    });
-  }, []);
+  const triggerClipCue = useCallback(
+    (clipKey: string, dedupeKey?: string, clipUrl?: string) => {
+      if (dedupeKey && lastPlayedKeyRef.current === dedupeKey) {
+        return;
+      }
+      if (dedupeKey) {
+        lastPlayedKeyRef.current = dedupeKey;
+      }
+      playClipAudio(clipKey, {
+        muted: false,
+        withSynthTone: true,
+        clipUrl,
+        onPlayExternal: onPlayClipRef.current,
+      });
+    },
+    [],
+  );
 
   const dispatchSimTick = useCallback((): boolean => {
     const hazardsToSend = pendingHazardsRef.current;
@@ -392,6 +400,10 @@ export function HighwaySimulator({
     (params: {
       sourceVid: string;
       clipKey: string;
+      clipUrl?: string;
+      advisedSpeedKmh?: number;
+      timeToHazardS?: number;
+      marginRatio?: number;
       urgency: AlertUrgency;
       reachedVids: string[];
       manualKind?: ManualKind;
@@ -417,6 +429,10 @@ export function HighwaySimulator({
 
       setActiveBanner((prev) => ({
         clipKey: params.clipKey,
+        clipUrl: params.clipUrl,
+        advisedSpeedKmh: params.advisedSpeedKmh,
+        timeToHazardS: params.timeToHazardS,
+        marginRatio: params.marginRatio,
         manualKind: params.manualKind,
         urgency: params.urgency,
         sourceVid: params.sourceVid,
@@ -452,7 +468,7 @@ export function HighwaySimulator({
         ),
       }));
 
-      triggerClipCue(params.clipKey, params.dedupeKey);
+      triggerClipCue(params.clipKey, params.dedupeKey, params.clipUrl);
 
       if (params.staggerFallback) {
         clearWaveTimers();
@@ -554,6 +570,10 @@ export function HighwaySimulator({
       activateWaveHighlight({
         sourceVid: "c01",
         clipKey: primary.clipKey,
+        clipUrl: primary.clipUrl,
+        advisedSpeedKmh: primary.advisedSpeedKmh,
+        timeToHazardS: primary.timeToHazardS,
+        marginRatio: primary.marginRatio,
         urgency: primary.urgency,
         reachedVids,
         manualKind: primary.manualKind,
@@ -708,7 +728,7 @@ export function HighwaySimulator({
     return onSubscribeSimAlerts(handleSimAlertsFrame);
   }, [onSubscribeSimAlerts, handleSimAlertsFrame]);
 
-  // 5 Hz (200ms) Protocol v1.1 `simTick` heartbeat loop
+  // 5 Hz (200ms) Protocol v1.2 `simTick` heartbeat loop
   useEffect(() => {
     const intervalId = setInterval(() => {
       dispatchSimTick();
@@ -888,7 +908,7 @@ export function HighwaySimulator({
   ]);
 
   /**
-   * Triggers a simulated Protocol v1.1 crash hazard on c01 (isolated to role=sim
+   * Triggers a simulated Protocol v1.2 crash hazard on c01 (isolated to role=sim
    * unless backend explicitly enables SIM_VISIBLE=true).
    */
   const handleTriggerTestCrash = useCallback(() => {
@@ -1134,7 +1154,7 @@ export function HighwaySimulator({
   ]);
 
   /**
-   * Demonstrates Protocol v1.1 duration-gate false-positive rejection.
+   * Demonstrates Protocol v1.2 duration-gate false-positive rejection.
    * Never emits any simTick hazard and never decelerates any vehicle.
    */
   const handlePotholeReject = useCallback(() => {
@@ -1737,6 +1757,24 @@ export function HighwaySimulator({
                   {activeBanner.stageLabel}
                 </span>
               )}
+              {activeBanner.advisedSpeedKmh !== undefined && (
+                <span
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${bannerTheme.chip}`}
+                >
+                  Ease to {Math.round(activeBanner.advisedSpeedKmh)} km/h
+                  {activeBanner.timeToHazardS !== undefined
+                    ? ` · ${activeBanner.timeToHazardS.toFixed(1)}s`
+                    : ""}
+                </span>
+              )}
+              {activeBanner.advisedSpeedKmh === undefined &&
+                activeBanner.timeToHazardS !== undefined && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${bannerTheme.chip}`}
+                  >
+                    {activeBanner.timeToHazardS.toFixed(1)}s
+                  </span>
+                )}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${bannerTheme.chip}`}

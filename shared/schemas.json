@@ -1,18 +1,25 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://dhundh-kavach.local/shared/schemas.json",
-  "title": "Dhundh Kavach API Contract — Protocol v1.1",
+  "title": "Dhundh Kavach API Contract — Protocol v1.2",
   "oneOf": [
     { "$ref": "#/$defs/PingFrame" },
     { "$ref": "#/$defs/HazardFrame" },
     { "$ref": "#/$defs/AckFrame" },
     { "$ref": "#/$defs/HbFrame" },
+    { "$ref": "#/$defs/HelloFrame" },
+    { "$ref": "#/$defs/SetLangFrame" },
+    { "$ref": "#/$defs/GetConfigFrame" },
+    { "$ref": "#/$defs/ReactionFrame" },
     { "$ref": "#/$defs/SubscribeFrame" },
     { "$ref": "#/$defs/SimTickFrame" },
     { "$ref": "#/$defs/ConnectedFrame" },
     { "$ref": "#/$defs/AlertFrame" },
     { "$ref": "#/$defs/ClearFrame" },
     { "$ref": "#/$defs/HazardsFrame" },
+    { "$ref": "#/$defs/TrafficFrame" },
+    { "$ref": "#/$defs/LangChangedFrame" },
+    { "$ref": "#/$defs/HazardAckFrame" },
     { "$ref": "#/$defs/ConfigFrame" },
     { "$ref": "#/$defs/PongFrame" },
     { "$ref": "#/$defs/ErrorFrame" },
@@ -48,7 +55,9 @@
         "headingToleranceDeg": { "type": "number" },
         "fogMode": { "type": "boolean" },
         "visibilityM": { "type": ["number", "null"] },
-        "voiceSet": { "type": "string" }
+        "voiceSet": { "type": "string" },
+        "reactionWindowMs": { "type": "number" },
+        "trafficRadiusM": { "type": "number" }
       }
     },
     "PingFrame": {
@@ -61,7 +70,8 @@
         "lon": { "type": "number" },
         "heading": { "type": ["number", "null"] },
         "speed": { "type": "number", "minimum": 0 },
-        "acc": { "type": "number", "minimum": 0 }
+        "acc": { "type": "number", "minimum": 0 },
+        "vehicleClass": { "enum": ["car", "truck", "bus", "motorcycle"] }
       }
     },
     "HazardFrame": {
@@ -106,6 +116,33 @@
       "type": "object",
       "required": ["type"],
       "properties": { "type": { "const": "hb" } }
+    },
+    "HelloFrame": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "const": "hello" } }
+    },
+    "SetLangFrame": {
+      "type": "object",
+      "required": ["type", "lang"],
+      "properties": {
+        "type": { "const": "setLang" },
+        "lang": { "enum": ["hi", "en"] }
+      }
+    },
+    "GetConfigFrame": {
+      "type": "object",
+      "required": ["type"],
+      "properties": { "type": { "const": "getConfig" } }
+    },
+    "ReactionFrame": {
+      "type": "object",
+      "required": ["type", "hazardId"],
+      "properties": {
+        "type": { "const": "reaction" },
+        "hazardId": { "type": "string" },
+        "cell": { "type": "string" }
+      }
     },
     "SubscribeFrame": {
       "type": "object",
@@ -168,15 +205,29 @@
         "kind": { "enum": ["brake", "crash", "stopped", "manual"] },
         "urgency": { "enum": ["advisory", "warning", "critical"] },
         "distanceM": { "type": "integer" },
-        "distanceBucket": { "enum": [1000, 700, 500, 300, 150] },
+        "distanceBucket": {
+          "enum": [50, 100, 150, 200, 250, 300, 400, 500, 600, 700, 800, 900, 1000]
+        },
         "clipKey": { "type": "string" },
+        "clipUrl": { "type": "string" },
+        "lang": { "enum": ["hi", "en"] },
         "bearingDeg": { "type": "number" },
         "confidence": { "type": "number" },
         "reports": { "type": "integer" },
         "lat": { "type": "number" },
         "lon": { "type": "number" },
         "ts": { "type": "integer" },
-        "manualKind": { "enum": ["accident", "stopped", "object", "fog"] }
+        "manualKind": { "enum": ["accident", "stopped", "object", "fog"] },
+        "marginRatio": { "type": "number" },
+        "timeToHazardS": { "type": "number" },
+        "advisedSpeedKmh": { "type": "number" },
+        "safeSpeedKmh": { "type": "number" },
+        "safeSpeedBasis": { "enum": ["visibility", "curve", "road"] },
+        "roadClass": {
+          "enum": ["STRAIGHT", "GENTLE", "MODERATE", "SHARP", "HAIRPIN"]
+        },
+        "onCurve": { "type": "boolean" },
+        "cornerLimited": { "type": "boolean" }
       }
     },
     "ClearFrame": {
@@ -195,6 +246,50 @@
         "type": { "const": "hazards" },
         "vehiclesAhead": { "type": "integer" },
         "items": { "type": "array" }
+      }
+    },
+    "TrafficFrame": {
+      "type": "object",
+      "required": ["type", "ts", "vehicles"],
+      "properties": {
+        "type": { "const": "traffic" },
+        "ts": { "type": "integer" },
+        "vehicles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["lat", "lon", "heading", "speed", "distanceM", "ahead", "cls"],
+            "properties": {
+              "lat": { "type": "number" },
+              "lon": { "type": "number" },
+              "heading": { "type": ["number", "null"] },
+              "speed": { "type": "number" },
+              "distanceM": { "type": "integer" },
+              "ahead": { "type": "boolean" },
+              "cls": { "enum": ["car", "truck", "bus", "motorcycle"] }
+            }
+          }
+        }
+      }
+    },
+    "LangChangedFrame": {
+      "type": "object",
+      "required": ["type", "lang"],
+      "properties": {
+        "type": { "const": "langChanged" },
+        "lang": { "enum": ["hi", "en"] },
+        "voiceSet": { "type": "string" }
+      }
+    },
+    "HazardAckFrame": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "hazardAck" },
+        "clientEventId": { "type": "string" },
+        "hazardId": { "type": "string" },
+        "alerted": { "type": "integer" },
+        "reason": { "enum": ["none_behind", "already_warned", "delivery_failed"] }
       }
     },
     "ConfigFrame": {
@@ -220,7 +315,10 @@
         "type": { "const": "error" },
         "code": { "type": "string" },
         "message": { "type": "string" },
-        "retryable": { "type": "boolean" }
+        "retryable": { "type": "boolean" },
+        "retryAfterMs": { "type": "integer" },
+        "limit": { "type": "integer" },
+        "windowMs": { "type": "integer" }
       }
     },
     "FleetFrame": {

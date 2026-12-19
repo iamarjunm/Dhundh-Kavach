@@ -9,10 +9,14 @@ import {
   type ConnectedFrame,
   type DriverLanguage,
   type ErrorFrame,
+  type HazardAckFrame,
   type HazardFrame,
   type HazardsFrame,
+  type LangChangedFrame,
   type PingFrame,
   type ServerConfig,
+  type TrafficFrame,
+  type VehicleClass,
   buildWsUrl,
   generateUuidV4,
   isAlertFrame,
@@ -20,8 +24,11 @@ import {
   isConfigFrame,
   isConnectedFrame,
   isErrorFrame,
+  isHazardAckFrame,
   isHazardsFrame,
+  isLangChangedFrame,
   isPongFrame,
+  isTrafficFrame,
   normalizeHazardKind,
   normalizeUrgency,
 } from "@dhundh-kavach/shared";
@@ -48,6 +55,9 @@ export type ConfigListener = (config: ServerConfig) => void;
 export type AlertListener = (alert: AlertFrame) => void;
 export type ClearListener = (clear: ClearFrame) => void;
 export type HazardsListener = (hazards: HazardsFrame) => void;
+export type TrafficListener = (traffic: TrafficFrame) => void;
+export type LangChangedListener = (frame: LangChangedFrame) => void;
+export type HazardAckListener = (frame: HazardAckFrame) => void;
 export type ErrorListener = (error: ErrorFrame) => void;
 export type QueueChangeListener = (queuedCount: number) => void;
 
@@ -66,6 +76,7 @@ const MAX_BACKOFF_MS = 15_000;
 const BACKOFF_JITTER_RATIO = 0.3;
 const RATE_LIMIT_RECONNECT_MS = 30_000;
 const NO_POSITION_RESEND_COOLDOWN_MS = 2_000;
+const HELLO_FALLBACK_DELAY_MS = 1_500;
 
 export class DhundhWsClient {
   private readonly baseUrl: string;
@@ -79,6 +90,7 @@ export class DhundhWsClient {
   private state: ConnectionState = "OFFLINE";
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private helloTimer: ReturnType<typeof setTimeout> | null = null;
   private manuallyClosed = false;
   private handshakeComplete = false;
   private sentInitialPingAfterConnect = false;
@@ -100,6 +112,9 @@ export class DhundhWsClient {
   private readonly alertListeners = new Set<AlertListener>();
   private readonly clearListeners = new Set<ClearListener>();
   private readonly hazardsListeners = new Set<HazardsListener>();
+  private readonly trafficListeners = new Set<TrafficListener>();
+  private readonly langChangedListeners = new Set<LangChangedListener>();
+  private readonly hazardAckListeners = new Set<HazardAckListener>();
   private readonly errorListeners = new Set<ErrorListener>();
   private readonly queueListeners = new Set<QueueChangeListener>();
 
@@ -194,7 +209,13 @@ export class DhundhWsClient {
     }
     this.lang = nextLang;
 
-    // Reconnect with the same `sid` so server voiceSet/language stays authoritative.
+    // Protocol v1.2: live in-place language switch without disconnecting.
+    if (this.isReady()) {
+      this.sendSetLang(nextLang);
+      return;
+    }
+
+    // Reconnect with the same `sid` when handshake is still in progress.
     if (
       !this.manuallyClosed &&
       (this.state === "CONNECTED" ||
@@ -212,6 +233,7 @@ export class DhundhWsClient {
     this.manuallyClosed = true;
     this.connectGeneration += 1;
     this.clearReconnectTimer();
+    this.clearHelloTimer();
     this.reconnectAttempt = 0;
     this.handshakeComplete = false;
     this.sentInitialPingAfterConnect = false;
@@ -238,10 +260,56 @@ export class DhundhWsClient {
   }
 
   /**
+   * Sends a Protocol v1.2 HelloFrame to recover a delayed `connected` handshake.
+   */
+  public sendHello(): boolean {
+    if (this.ws === null || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    return this.transmit({ type: "hello" });
+  }
+
+  /**
+   * Sends a Protocol v1.2 SetLangFrame for live voice-language switching.
+   */
+  public sendSetLang(lang: DriverLanguage): boolean {
+    if (!this.isReady()) {
+      return false;
+    }
+    return this.transmit({ type: "setLang", lang });
+  }
+
+  /**
+   * Requests the latest server configuration over an active socket.
+   */
+  public sendGetConfig(): boolean {
+    if (!this.isReady()) {
+      return false;
+    }
+    return this.transmit({ type: "getConfig" });
+  }
+
+  /**
+   * Sends a Protocol v1.2 ReactionFrame when a driver brakes after receiving an alert.
+   */
+  public sendReaction(data: { hazardId: string; cell?: string }): boolean {
+    if (!this.isReady()) {
+      return false;
+    }
+    return this.transmit({
+      type: "reaction",
+      hazardId: data.hazardId,
+      ...(data.cell !== undefined ? { cell: data.cell } : {}),
+    });
+  }
+
+  /**
    * Sends a PingFrame. Drops pings before `connected` handshake completes
    * or while disconnected. Returns true if actually transmitted.
    */
-  public sendPing(data: Omit<PingFrame, "type" | "seq">): boolean {
+  public sendPing(
+    data: Omit<PingFrame, "type" | "seq"> & { vehicleClass?: VehicleClass }
+  ): boolean {
     if (!this.isReady()) {
       return false;
     }
@@ -254,6 +322,9 @@ export class DhundhWsClient {
       heading: data.heading,
       speed: data.speed,
       acc: data.acc,
+      ...(data.vehicleClass !== undefined
+        ? { vehicleClass: data.vehicleClass }
+        : {}),
     };
 
     const sent = this.transmit(frame);
@@ -349,6 +420,27 @@ export class DhundhWsClient {
     this.hazardsListeners.add(listener);
     return () => {
       this.hazardsListeners.delete(listener);
+    };
+  }
+
+  public onTraffic(listener: TrafficListener): () => void {
+    this.trafficListeners.add(listener);
+    return () => {
+      this.trafficListeners.delete(listener);
+    };
+  }
+
+  public onLangChanged(listener: LangChangedListener): () => void {
+    this.langChangedListeners.add(listener);
+    return () => {
+      this.langChangedListeners.delete(listener);
+    };
+  }
+
+  public onHazardAck(listener: HazardAckListener): () => void {
+    this.hazardAckListeners.add(listener);
+    return () => {
+      this.hazardAckListeners.delete(listener);
     };
   }
 
@@ -539,6 +631,7 @@ export class DhundhWsClient {
       }
     }
 
+    this.clearHelloTimer();
     this.handshakeComplete = false;
     this.sentInitialPingAfterConnect = false;
     this.pingSeq = 0;
@@ -555,6 +648,17 @@ export class DhundhWsClient {
       this.handshakeComplete = false;
       this.sentInitialPingAfterConnect = false;
       this.pingSeq = 0;
+      this.clearHelloTimer();
+      this.helloTimer = setTimeout(() => {
+        this.helloTimer = null;
+        if (
+          !this.handshakeComplete &&
+          this.ws === socket &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          this.sendHello();
+        }
+      }, HELLO_FALLBACK_DELAY_MS);
     };
 
     socket.onmessage = (event) => {
@@ -569,6 +673,7 @@ export class DhundhWsClient {
 
     socket.onclose = (event) => {
       if (this.ws !== socket) return;
+      this.clearHelloTimer();
       this.ws = null;
       this.handshakeComplete = false;
       this.sentInitialPingAfterConnect = false;
@@ -619,6 +724,7 @@ export class DhundhWsClient {
     }
 
     if (isConnectedFrame(parsed)) {
+      this.clearHelloTimer();
       this.handshakeComplete = true;
       this.sentInitialPingAfterConnect = false;
       this.pingSeq = 0;
@@ -676,6 +782,27 @@ export class DhundhWsClient {
       return;
     }
 
+    if (isTrafficFrame(parsed)) {
+      for (const listener of this.trafficListeners) {
+        listener(parsed);
+      }
+      return;
+    }
+
+    if (isLangChangedFrame(parsed)) {
+      for (const listener of this.langChangedListeners) {
+        listener(parsed);
+      }
+      return;
+    }
+
+    if (isHazardAckFrame(parsed)) {
+      for (const listener of this.hazardAckListeners) {
+        listener(parsed);
+      }
+      return;
+    }
+
     if (isErrorFrame(parsed)) {
       this.handleErrorFrame(parsed);
       return;
@@ -697,7 +824,11 @@ export class DhundhWsClient {
   }
 
   private handleErrorFrame(frame: ErrorFrame): void {
-    this.lastErrorMessage = `${frame.code}: ${frame.message}`;
+    const retrySuffix =
+      frame.code === "RATE_LIMITED" && typeof frame.retryAfterMs === "number"
+        ? ` (${Math.ceil(frame.retryAfterMs / 1000)}s)`
+        : "";
+    this.lastErrorMessage = `${frame.code}: ${frame.message}${retrySuffix}`;
 
     for (const listener of this.errorListeners) {
       listener(frame);
@@ -759,6 +890,13 @@ export class DhundhWsClient {
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+  }
+
+  private clearHelloTimer(): void {
+    if (this.helloTimer !== null) {
+      clearTimeout(this.helloTimer);
+      this.helloTimer = null;
     }
   }
 

@@ -167,14 +167,14 @@ export interface WebSocketContextValue {
   sendSimTick: (tick: SimTickFrame) => boolean;
   subscribeSimAlerts: (listener: SimAlertsListener) => () => void;
   reconnectSim: () => void;
-  // Demo Phone Voice Alert (temporary Protocol v1.1 role=driver session)
+  // Demo Phone Voice Alert (temporary Protocol v1.2 role=driver session)
   sendDemoPhoneAlert: (
     params: DemoPhoneAlertParams
   ) => Promise<DemoPhoneAlertResult>;
   // Audio
   audioMuted: boolean;
   setAudioMuted: (muted: boolean) => void;
-  playClip: (clipKey: string) => void;
+  playClip: (clipKey: string, clipUrl?: string) => void;
 }
 
 const WebSocketContext = createContext<WebSocketContextValue | null>(null);
@@ -218,6 +218,7 @@ export function WebSocketProvider({
   const controlReadyRef = useRef<boolean>(false);
   const controlAttemptRef = useRef<number>(0);
   const controlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const controlHelloTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controlHbTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const controlFatalRef = useRef<boolean>(false);
   const bboxRef = useRef<BoundingBox>(DEFAULT_CONTROL_BBOX);
@@ -228,6 +229,7 @@ export function WebSocketProvider({
   const simReadyRef = useRef<boolean>(false);
   const simAttemptRef = useRef<number>(0);
   const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const simHelloTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const simFatalRef = useRef<boolean>(false);
   const simAlertListenersRef = useRef<Set<SimAlertsListener>>(new Set());
 
@@ -272,6 +274,10 @@ export function WebSocketProvider({
       clearTimeout(controlTimerRef.current);
       controlTimerRef.current = null;
     }
+    if (controlHelloTimerRef.current) {
+      clearTimeout(controlHelloTimerRef.current);
+      controlHelloTimerRef.current = null;
+    }
     if (controlHbTimerRef.current) {
       clearInterval(controlHbTimerRef.current);
       controlHbTimerRef.current = null;
@@ -296,6 +302,23 @@ export function WebSocketProvider({
     const ws = new WebSocket(url);
     controlWsRef.current = ws;
 
+    ws.onopen = () => {
+      if (controlHelloTimerRef.current) {
+        clearTimeout(controlHelloTimerRef.current);
+      }
+      controlHelloTimerRef.current = setTimeout(() => {
+        controlHelloTimerRef.current = null;
+        if (
+          !unmountedRef.current &&
+          controlWsRef.current === ws &&
+          !controlReadyRef.current &&
+          ws.readyState === WebSocket.OPEN
+        ) {
+          ws.send(JSON.stringify({ type: "hello" }));
+        }
+      }, 1500);
+    };
+
     ws.onmessage = (event) => {
       if (unmountedRef.current || controlWsRef.current !== ws) return;
       let parsed: unknown;
@@ -306,6 +329,10 @@ export function WebSocketProvider({
       }
 
       if (isConnectedFrame(parsed)) {
+        if (controlHelloTimerRef.current) {
+          clearTimeout(controlHelloTimerRef.current);
+          controlHelloTimerRef.current = null;
+        }
         controlReadyRef.current = true;
         controlAttemptRef.current = 0;
         setControlError(null);
@@ -347,13 +374,18 @@ export function WebSocketProvider({
       }
 
       if (isErrorFrame(parsed)) {
-        setControlError(`${parsed.code}: ${parsed.message}`);
+        const retrySuffix =
+          parsed.code === "RATE_LIMITED" &&
+          typeof parsed.retryAfterMs === "number"
+            ? ` (retry in ${Math.ceil(parsed.retryAfterMs / 1000)}s)`
+            : "";
+        setControlError(`${parsed.code}: ${parsed.message}${retrySuffix}`);
         appendControlLog({
           id: `ctrl-err-${Date.now()}`,
           direction: "SYSTEM",
           eventType: "error",
           title: parsed.code,
-          summary: parsed.message,
+          summary: `${parsed.message}${retrySuffix}`,
           timestamp: Date.now(),
         });
       }
@@ -363,6 +395,10 @@ export function WebSocketProvider({
       if (unmountedRef.current || controlWsRef.current !== ws) return;
       controlWsRef.current = null;
       controlReadyRef.current = false;
+      if (controlHelloTimerRef.current) {
+        clearTimeout(controlHelloTimerRef.current);
+        controlHelloTimerRef.current = null;
+      }
       if (controlHbTimerRef.current) {
         clearInterval(controlHbTimerRef.current);
         controlHbTimerRef.current = null;
@@ -399,6 +435,10 @@ export function WebSocketProvider({
       clearTimeout(simTimerRef.current);
       simTimerRef.current = null;
     }
+    if (simHelloTimerRef.current) {
+      clearTimeout(simHelloTimerRef.current);
+      simHelloTimerRef.current = null;
+    }
     if (simWsRef.current) {
       const old = simWsRef.current;
       simWsRef.current = null;
@@ -417,6 +457,23 @@ export function WebSocketProvider({
     const ws = new WebSocket(url);
     simWsRef.current = ws;
 
+    ws.onopen = () => {
+      if (simHelloTimerRef.current) {
+        clearTimeout(simHelloTimerRef.current);
+      }
+      simHelloTimerRef.current = setTimeout(() => {
+        simHelloTimerRef.current = null;
+        if (
+          !unmountedRef.current &&
+          simWsRef.current === ws &&
+          !simReadyRef.current &&
+          ws.readyState === WebSocket.OPEN
+        ) {
+          ws.send(JSON.stringify({ type: "hello" }));
+        }
+      }, 1500);
+    };
+
     ws.onmessage = (event) => {
       if (unmountedRef.current || simWsRef.current !== ws) return;
       let parsed: unknown;
@@ -427,6 +484,10 @@ export function WebSocketProvider({
       }
 
       if (isConnectedFrame(parsed)) {
+        if (simHelloTimerRef.current) {
+          clearTimeout(simHelloTimerRef.current);
+          simHelloTimerRef.current = null;
+        }
         simReadyRef.current = true;
         simAttemptRef.current = 0;
         setSimError(null);
@@ -456,12 +517,17 @@ export function WebSocketProvider({
       }
 
       if (isErrorFrame(parsed)) {
-        setSimError(`${parsed.code}: ${parsed.message}`);
+        const retrySuffix =
+          parsed.code === "RATE_LIMITED" &&
+          typeof parsed.retryAfterMs === "number"
+            ? ` (retry in ${Math.ceil(parsed.retryAfterMs / 1000)}s)`
+            : "";
+        setSimError(`${parsed.code}: ${parsed.message}${retrySuffix}`);
         appendSimLog({
           id: `sim-err-${Date.now()}`,
           timestamp: Date.now(),
           title: parsed.code,
-          summary: parsed.message,
+          summary: `${parsed.message}${retrySuffix}`,
           urgency: "warning",
         });
       }
@@ -471,6 +537,10 @@ export function WebSocketProvider({
       if (unmountedRef.current || simWsRef.current !== ws) return;
       simWsRef.current = null;
       simReadyRef.current = false;
+      if (simHelloTimerRef.current) {
+        clearTimeout(simHelloTimerRef.current);
+        simHelloTimerRef.current = null;
+      }
 
       if (event.code === 4400) {
         simFatalRef.current = true;
@@ -504,8 +574,10 @@ export function WebSocketProvider({
     return () => {
       unmountedRef.current = true;
       if (controlTimerRef.current) clearTimeout(controlTimerRef.current);
+      if (controlHelloTimerRef.current) clearTimeout(controlHelloTimerRef.current);
       if (controlHbTimerRef.current) clearInterval(controlHbTimerRef.current);
       if (simTimerRef.current) clearTimeout(simTimerRef.current);
+      if (simHelloTimerRef.current) clearTimeout(simHelloTimerRef.current);
       controlWsRef.current?.close(1000);
       simWsRef.current?.close(1000);
       controlWsRef.current = null;
@@ -813,10 +885,11 @@ export function WebSocketProvider({
     [appendControlLog]
   );
 
-  const playClip = useCallback((clipKey: string) => {
+  const playClip = useCallback((clipKey: string, clipUrl?: string) => {
     playClipAudio(clipKey, {
       muted: audioMutedRef.current,
       withSynthTone: true,
+      clipUrl,
     });
   }, []);
 

@@ -12,7 +12,7 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import type { DriverLanguage } from "@dhundh-kavach/shared";
+import type { DriverLanguage, VehicleClass } from "@dhundh-kavach/shared";
 import { WSS_URL } from "../config/env";
 import { usePreferences } from "../context/PreferencesContext";
 import type { UiLanguage } from "../i18n/translations";
@@ -71,10 +71,12 @@ export function SettingsModal({
     themeMode,
     uiLang,
     voiceLang,
+    vehicleClass,
     t,
     setThemeMode,
     setUiLang,
     setVoiceLang,
+    setVehicleClass,
     replayOnboarding,
   } = usePreferences();
 
@@ -97,6 +99,27 @@ export function SettingsModal({
     triggerSelectionHaptic();
     setVoiceLang(lang);
   };
+
+  const handleVehicleClassSelect = (cls: VehicleClass) => {
+    if (cls === vehicleClass) return;
+    triggerSelectionHaptic();
+    setVehicleClass(cls);
+  };
+
+  const vehicleClassOptions: ReadonlyArray<{
+    cls: VehicleClass;
+    label: string;
+    icon: React.ComponentProps<typeof Ionicons>["name"];
+  }> = [
+    { cls: "car", label: t.settings.vehicleCar, icon: "car-outline" },
+    { cls: "truck", label: t.settings.vehicleTruck, icon: "cube-outline" },
+    { cls: "bus", label: t.settings.vehicleBus, icon: "bus-outline" },
+    {
+      cls: "motorcycle",
+      label: t.settings.vehicleMoto,
+      icon: "bicycle-outline",
+    },
+  ];
 
   const handleToggleSound = (enabled: boolean) => {
     triggerSelectionHaptic();
@@ -319,6 +342,46 @@ export function SettingsModal({
                     {t.onboarding.langEnglish}
                   </Text>
                 </Pressable>
+              </View>
+            </View>
+
+            {/* Vehicle Class */}
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>
+                {t.settings.vehicleClass}
+              </Text>
+              <View style={styles.segmentedTrack}>
+                {vehicleClassOptions.map((option) => {
+                  const selected = vehicleClass === option.cls;
+                  return (
+                    <Pressable
+                      key={option.cls}
+                      style={({ pressed }) => [
+                        styles.vehicleOption,
+                        selected && styles.segmentedOptionActive,
+                        pressed && styles.pressed,
+                      ]}
+                      onPress={() => handleVehicleClassSelect(option.cls)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected }}
+                    >
+                      <Ionicons
+                        name={option.icon}
+                        size={17}
+                        color={selected ? theme.accent : theme.textSecondary}
+                      />
+                      <Text
+                        style={[
+                          styles.vehicleOptionText,
+                          selected && styles.segmentedTextActive,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {option.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
             </View>
 
@@ -628,6 +691,21 @@ function createStyles(theme: AppTheme) {
     segmentedTextActive: {
       color: theme.textPrimary,
       fontWeight: "700",
+    },
+    vehicleOption: {
+      flex: 1,
+      minHeight: 50,
+      borderRadius: 10,
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 3,
+      paddingHorizontal: 4,
+      paddingVertical: 6,
+    },
+    vehicleOptionText: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: theme.textSecondary,
     },
     groupCard: {
       backgroundColor: isDark ? theme.surfaceMuted : "#F7F9FB",
