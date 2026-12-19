@@ -302,13 +302,46 @@ async function tLanguage() {
   [lead, hindi, eng, bogus].forEach(w => w.close());
 }
 
+async function tReconnectSameSid() {
+  console.log('\n[14] reconnecting with the same sid');
+  // Every other test uses a fresh sid, which is exactly how a broken stale-
+  // connection path stayed hidden: it only runs on the SECOND connection for
+  // a session, which is what a real client does on every reconnect.
+  const sid = uuid();
+  const lat = nextBand(), lon = 77.5;
+
+  const first = await connect('driver', sid);
+  await sleep(2000);
+  check('first connection handshakes', !!last(first, 'connected'));
+  ping(first, lat, lon);
+  await sleep(1800);
+
+  const second = await connect('driver', sid);
+  await sleep(2500);
+  check('reconnect with the same sid handshakes', !!last(second, 'connected'),
+        JSON.stringify(second.frames.map(f => f.type)));
+
+  // The new socket must work, not just open.
+  second.frames.length = 0;
+  ping(second, lat, lon);
+  await sleep(2000);
+  check('reconnected socket accepts a ping',
+        !second.frames.some(f => f.type === 'error' && f.code === 'INTERNAL'),
+        JSON.stringify(second.frames.filter(f => f.type === 'error')));
+
+  const third = await connect('driver', sid);
+  await sleep(2200);
+  check('a third connection on the same sid still works', !!last(third, 'connected'));
+  [first, second, third].forEach(w => { try { w.close(); } catch {} });
+}
+
 // --------------------------------------------------------------------------
 const main = async () => {
   console.log(`Dhundh Kavach backend tests\n${WS}`);
   for (const t of [tAlertAndNoSelfAlert, tOppositeCarriageway, tAlertDedup,
                    tReporterTooFar, tNoPosition, tManualNeedsConfirmation,
                    tRateLimit, tBadPayloads, tProtocolVersion, tControlFeed,
-                   tSimulator, tLatency, tLanguage]) {
+                   tSimulator, tLatency, tLanguage, tReconnectSameSid]) {
     try { await t(); } catch (e) { fail++; console.log(`  ERROR ${t.name}: ${e.message}`); }
   }
   console.log(`\n${pass} passed, ${fail} failed`);

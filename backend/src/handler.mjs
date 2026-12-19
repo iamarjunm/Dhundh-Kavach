@@ -89,7 +89,7 @@ async function onConnect(event, connId) {
   // Newest connection per sid wins, so two tabs cannot split a phone's alerts.
   const stale = await store.claimSession(sid, connId);
   if (stale) {
-    await Promise.allSettled([store.removePosition(stale), ddb.deleteConnection(stale)]);
+    await Promise.allSettled([store.removePosition(stale), store.deleteConnection(stale)]);
   }
 
   // API Gateway will not accept a PostToConnection until $connect has returned
@@ -484,6 +484,19 @@ async function onSimTick(event, connId, conn, m) {
       const { type, ...rest } = hz.alertFrame(hazard, r, conn.lang);
       alerts.push({ vid: r.vid, ...rest });
     }
+  }
+
+  // The simulator path had no logging at all, which made it impossible to tell
+  // from the server whether a scenario ever arrived.
+  if ((m.hazards || []).length) {
+    console.log(JSON.stringify({
+      evt: 'sim_hazard', runId: m.runId,
+      kinds: (m.hazards || []).map(h => `${h.kind}${h.manualKind ? ':' + h.manualKind : ''}`),
+      vehicles: vehicles.length,
+      withApp: vehicles.filter(v => v.hasApp).length,
+      alerts: alerts.length,
+      ms: Date.now() - t0
+    }));
   }
 
   // No reply for a quiet tick.
