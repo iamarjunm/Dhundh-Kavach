@@ -555,3 +555,39 @@ export async function simVehiclesNear(lat, lon, radiusM) {
   }
   return out;
 }
+
+/**
+ * Real fog readings for every active cell inside a viewport.
+ * The control room draws these; nothing about them is invented. A cell only
+ * appears once traffic (real or simulated) has been through it and the fog
+ * poller has fetched an observation for it.
+ */
+export async function fogInBox(bbox, limit = 400) {
+  const [s, w, n, e] = bbox;
+  const cells = await activeCells(limit);
+  const inBox = cells.filter(c => {
+    const { lat, lon } = cellCentre(c);
+    return Number.isFinite(lat) && Number.isFinite(lon)
+      && lat >= s && lat <= n && lon >= w && lon <= e;
+  });
+  if (!inBox.length) return [];
+  const p = redis().pipeline();
+  for (const c of inBox) p.hgetall(FOG(c));
+  const res = await p.exec();
+  const out = [];
+  for (let i = 0; i < inBox.length; i++) {
+    const [err, m] = res[i];
+    if (err || !m || !m.fetchedAt) continue;
+    const { lat, lon } = cellCentre(inBox[i]);
+    out.push({
+      cell: inBox[i], lat, lon,
+      visibilityM: m.visibilityM === '' ? null : Number(m.visibilityM),
+      category: m.category || 'clear',
+      fog: m.fog === '1',
+      risk: m.risk === '' ? null : Number(m.risk),
+      observedAt: m.observedAt || null,
+      fetchedAt: Number(m.fetchedAt)
+    });
+  }
+  return out;
+}

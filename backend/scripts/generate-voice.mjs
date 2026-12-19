@@ -11,8 +11,9 @@ import { PollyClient, SynthesizeSpeechCommand } from '@aws-sdk/client-polly';
 import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { LANGUAGES, DISTANCE_BUCKETS, FAMILIES, GENERIC, phraseFor, clipKey, clipPath }
-  from '../src/i18n.mjs';
+import { LANGUAGES, DISTANCE_BUCKETS, FAMILIES, GENERIC, phraseFor, clausesFor,
+         rateFor, clipKey, clipPath } from '../src/i18n.mjs';
+import lame from '@breezystack/lamejs';
 
 const arg = (flag, fallback) => {
   const i = process.argv.indexOf(flag);
@@ -25,12 +26,85 @@ const LANGS  = arg('--lang', Object.keys(LANGUAGES).join(',')).split(',');
 
 const polly = new PollyClient({ region: REGION });
 
-async function synth(text, voice) {
-  const r = await polly.send(new SynthesizeSpeechCommand({
-    Text: text, OutputFormat: 'mp3', SampleRate: '24000', TextType: 'text', ...voice
-  }));
-  return Buffer.from(await r.AudioStream.transformToByteArray());
+// Polly returns PCM at 8 or 16 kHz only. 16 kHz is wideband speech: it carries
+// everything up to 8 kHz, which is all of what makes speech intelligible, and
+// taking PCM is what makes the measuring and levelling below possible at all.
+const SAMPLE_RATE = 16000;
+const BITRATE_KBPS = 48;       // mono speech at 16 kHz; transparent at this rate
+const PEAK_TARGET = 0.89;      // -1 dBFS, leaving room for decoder overshoot
+const SILENCE = 0.004;         // below this is room tone, not speech
+const PAD_MS = 40;             // keep a little air either side of the words
+
+/**
+ * SSML for one line. The clauses are spoken with a short pause between them,
+ * and the whole line is delivered faster the less room the driver has.
+ * `emphasis` is not supported by the neural engine, and `volume` is capped
+ * well below what an in-car alert needs, so loudness is handled below instead.
+ */
+function ssmlFor(clauses, rate) {
+  const body = clauses.map(escapeSsml).join('<break time="130ms"/>');
+  return `<speak><prosody rate="${rate}">${body}</prosody></speak>`;
 }
+
+const escapeSsml = t => String(t)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Raw 16-bit PCM from Polly, so the audio can be measured before encoding. */
+async function synthPcm(text, type, voice) {
+  const r = await polly.send(new SynthesizeSpeechCommand({
+    Text: text, OutputFormat: 'pcm', SampleRate: String(SAMPLE_RATE),
+    TextType: type, ...voice
+  }));
+  const raw = Buffer.from(await r.AudioStream.transformToByteArray());
+  const pcm = new Int16Array(raw.length >> 1);
+  for (let i = 0; i < pcm.length; i++) pcm[i] = raw.readInt16LE(i * 2);
+  return pcm;
+}
+
+/**
+ * Trim the silence Polly leaves at either end, then bring every clip to the
+ * same peak. Unnormalised output sat around -9 dBFS with a 3 dB spread between
+ * clips, which in a cabin at 85 km/h is the difference between an alert the
+ * driver hears and one they do not.
+ */
+function normalise(pcm) {
+  let first = 0, last = pcm.length - 1;
+  while (first < pcm.length && Math.abs(pcm[first]) / 32768 < SILENCE) first++;
+  while (last > first && Math.abs(pcm[last]) / 32768 < SILENCE) last--;
+  if (first >= last) return { pcm, gainDb: 0, peakDb: -Infinity };
+
+  const pad = Math.round((PAD_MS / 1000) * SAMPLE_RATE);
+  first = Math.max(0, first - pad);
+  last = Math.min(pcm.length - 1, last + pad);
+  const cut = pcm.subarray(first, last + 1);
+
+  let peak = 0;
+  for (const v of cut) peak = Math.max(peak, Math.abs(v) / 32768);
+  const gain = peak > 0 ? PEAK_TARGET / peak : 1;
+
+  const out = new Int16Array(cut.length);
+  for (let i = 0; i < cut.length; i++) {
+    // Clamp rather than wrap: a wrapped sample is a loud click.
+    out[i] = Math.max(-32768, Math.min(32767, Math.round(cut[i] * gain)));
+  }
+  return { pcm: out, gainDb: 20 * Math.log10(gain), peakDb: 20 * Math.log10(peak) };
+}
+
+function encodeMp3(pcm) {
+  const enc = new lame.Mp3Encoder(1, SAMPLE_RATE, BITRATE_KBPS);
+  const chunks = [];
+  const BLOCK = 1152;
+  for (let i = 0; i < pcm.length; i += BLOCK) {
+    const buf = enc.encodeBuffer(pcm.subarray(i, Math.min(i + BLOCK, pcm.length)));
+    if (buf.length) chunks.push(Buffer.from(buf));
+  }
+  const tail = enc.flush();
+  if (tail.length) chunks.push(Buffer.from(tail));
+  return Buffer.concat(chunks);
+}
+
+/** Seconds of audio, from the sample count rather than a bitrate guess. */
+const durationOf = pcm => pcm.length / SAMPLE_RATE;
 
 async function existing(path) {
   try { return await readFile(path); } catch { return null; }
@@ -55,30 +129,47 @@ const main = async () => {
     const jobs = [
       ...GENERIC.map(g => ({
         key: `hz_${g}`,
-        text: g === 'generic' ? L.generic : L.genericClose
+        clauses: [g === 'generic' ? L.generic : L.genericClose],
+        rate: g === 'generic' ? '104%' : '112%',
+        bucket: null
       })),
       ...FAMILIES.flatMap(family => DISTANCE_BUCKETS.map(bucket => ({
         key: clipKey(family, bucket),
-        text: phraseFor(lang, family, bucket)
+        clauses: clausesFor(lang, family, bucket),
+        rate: rateFor(bucket),
+        bucket
       })))
     ];
 
     {
-      for (const { key, text } of jobs) {
+      for (const { key, clauses, rate, bucket } of jobs) {
         const path = join(OUT, lang, `${key}.mp3`);
+        const text = clauses.join(', ');
+        const ssml = ssmlFor(clauses, rate);
 
         // Regenerating identical audio costs Polly characters for nothing.
         let audio = FORCE ? null : await existing(path);
+        let seconds = null, gainDb = null;
         if (audio) { skipped++; }
-        else { audio = await synth(text, L.voice); made++; chars += text.length; }
+        else {
+          const raw = await synthPcm(ssml, 'ssml', L.voice);
+          const n = normalise(raw);
+          seconds = durationOf(n.pcm);
+          gainDb = n.gainDb;
+          audio = encodeMp3(n.pcm);
+          made++; chars += ssml.length;
+        }
 
         await writeFile(path, audio);
         manifest.clips.push({
-          key, lang, text, path: clipPath(lang, key),
+          key, lang, text, bucket, rate, path: clipPath(lang, key),
+          seconds: seconds == null ? null : Number(seconds.toFixed(3)),
+          gainDb: gainDb == null ? null : Number(gainDb.toFixed(1)),
           bytes: audio.length, sha256: createHash('sha256').update(audio).digest('hex')
         });
         bytes += audio.length;
-        console.log(`   ${key.padEnd(18)} ${String(audio.length).padStart(6)} B  "${text}"`);
+        const d = seconds == null ? '  reused' : `${seconds.toFixed(2)}s +${gainDb.toFixed(1)}dB`;
+        console.log(`   ${key.padEnd(18)} ${d.padStart(16)}  "${text}"`);
       }
     }
   }

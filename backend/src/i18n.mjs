@@ -98,7 +98,7 @@ export const LANGUAGES = {
       now:      'reduce speed now',
       hard:     'slow down hard, stay in lane',
       full:     'brake firmly, stay in lane',
-      critical: 'Brake'
+      critical: 'brake'
     },
     cause: {
       brake:   'traffic slowing ahead',
@@ -131,15 +131,8 @@ export function resolveLang(requested) {
  * the instruction. Further out there is room for context.
  */
 export function phraseFor(lang, family, bucket) {
-  const L = LANGUAGES[lang];
-  if (!L) return null;
-  const d = L.distance[bucket];
-  const a = L.action[actionFor(bucket)];
-  const c = L.cause[family];
-  if (d == null || !a || !c) return L.urgent[family] ?? L.generic;
-  // Close in, the cause is cut: saying it would outlast the time the driver
-  // has to act on the instruction that precedes it.
-  return bucket <= CAUSE_DROPPED_AT_OR_BELOW ? `${d}, ${a}` : `${d}, ${a}, ${c}`;
+  const parts = clausesFor(lang, family, bucket);
+  return parts ? parts.join(', ') : null;
 }
 
 /**
@@ -155,6 +148,37 @@ export function textForKey(lang, key) {
   const m = /^hz_([a-z]+)_(\d+)$/.exec(key);
   if (!m) return null;
   return phraseFor(lang, m[1], Number(m[2]));
+}
+
+/**
+ * How fast to speak, by how little room is left.
+ * A warning at a kilometre should sound unhurried; one at fifty metres should
+ * not. This also buys back time at close range, where the clip has to finish
+ * before the driver arrives.
+ */
+export function rateFor(bucket) {
+  if (bucket <= 100) return '112%';
+  if (bucket <= 250) return '108%';
+  if (bucket <= 500) return '104%';
+  return '100%';
+}
+
+/**
+ * The line split into the clauses the voice should pause between: distance,
+ * what to do, and why. Used to build SSML; `phraseFor` joins the same pieces
+ * for the caption.
+ */
+export function clausesFor(lang, family, bucket) {
+  const L = LANGUAGES[lang];
+  if (!L) return null;
+  const d = L.distance[bucket];
+  const a = L.action[actionFor(bucket)];
+  const c = L.cause[family];
+  if (d == null || !a || !c) {
+    const u = L.urgent[family] ?? L.generic;
+    return u ? [u] : null;
+  }
+  return bucket <= CAUSE_DROPPED_AT_OR_BELOW ? [d, a] : [d, a, c];
 }
 
 export function clipKey(family, bucket) {

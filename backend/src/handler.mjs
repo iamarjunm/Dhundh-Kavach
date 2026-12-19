@@ -468,8 +468,15 @@ async function onSimTick(event, connId, conn, m) {
   // Mirror the fleet so the control room can see it. Separate store, so it
   // can never reach a real driver's alerts.
   if (vehicles.length) {
-    await store.mirrorSimFleet(m.runId || 'sim', vehicles).catch(e =>
-      console.error('mirrorSimFleet', e.message));
+    // The cells a simulated run drives through are real places, so marking
+    // them active makes the fog poller fetch genuine observations for the
+    // corridor on screen instead of leaving the control room with nothing.
+    const cells = new Set(vehicles.map(v => geo.cellOf(v.lat, v.lon)));
+    await Promise.allSettled([
+      store.mirrorSimFleet(m.runId || 'sim', vehicles),
+      ...[...cells].slice(0, CONFIG.simFogCellsPerTick).map(c => store.markCellActive(c))
+    ]).then(rs => rs.filter(r => r.status === 'rejected')
+                    .forEach(r => console.error('simTick side effect', r.reason?.message)));
   }
 
   const byVid = new Map(vehicles.map(v => [v.vid, v]));
@@ -597,10 +604,11 @@ async function fleetFrame(bbox, includeSim) {
   // Radius that covers the whole bbox from its centre.
   const radius = geo.distanceM(midLat, midLon, n, e);
 
-  const [live, hazards, simulated] = await Promise.all([
+  const [live, hazards, simulated, fogCells] = await Promise.all([
     store.vehiclesNear(midLat, midLon, radius),
     ddb.allActiveHazards(includeSim),
-    includeSim ? store.simVehiclesNear(midLat, midLon, radius) : Promise.resolve([])
+    includeSim ? store.simVehiclesNear(midLat, midLon, radius) : Promise.resolve([]),
+    store.fogInBox(bbox).catch(e => { console.error('fogInBox', e.message); return []; })
   ]);
   const vehicles = [...live, ...simulated];
 
@@ -624,10 +632,13 @@ async function fleetFrame(bbox, includeSim) {
       confidence: h.confidence, reports: h.reports,
       expiresAt: (h.ttl || 0) * 1000
     })),
+    // Observed, not drawn: each entry is a real reading for a real cell.
+    fog: fogCells,
     counts: {
       vehicles: vehicles.filter(v => inBox(v.lat, v.lon)).length,
       simulated: simulated.filter(v => inBox(v.lat, v.lon)).length,
-      hazards: hazards.filter(h => inBox(h.lat, h.lon)).length
+      hazards: hazards.filter(h => inBox(h.lat, h.lon)).length,
+      fogCells: fogCells.length
     }
   };
 }

@@ -13,6 +13,7 @@
     "@aws-sdk/client-lambda": "^3.0.0",
     "@aws-sdk/client-location": "^3.1194.0",
     "@aws-sdk/client-polly": "^3.1193.0",
-    "@aws-sdk/util-dynamodb": "^3.996.11"
+    "@aws-sdk/util-dynamodb": "^3.996.11",
+    "@breezystack/lamejs": "^1.2.7"
   }
 }

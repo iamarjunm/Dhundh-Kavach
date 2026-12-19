@@ -109,6 +109,7 @@ export const CONFIG = {
   trafficMaxVehicles: 40,
   trafficEveryPings: 2,
   simMirrorTtlSec: 20,        // simulated fleet is visible to the control room this long
+  simFogCellsPerTick: 12,     // cells one sim tick may queue for a real weather lookup
 
   // Control room
   controlIntervalMsMin: 1000,
@@ -185,7 +186,7 @@ export function clientConfig(fog, visibilityM = null) {
           warmHoldMs, connCacheMs, fanoutChunk, retryAfterThrottleMs, eventDedupTtlSec,
           passSamples, passResumedKmh, uTurnDeltaDeg, turnVarianceDeg, rateLimits,
           trafficEnabled, trafficRadiusM, trafficMinSpeedMs, trafficPrecision,
-          trafficMaxVehicles, trafficEveryPings, simMirrorTtlSec,
+          trafficMaxVehicles, trafficEveryPings, simMirrorTtlSec, simFogCellsPerTick,
           activeCellTtlSec, fogTtlSec, fogPollCells, fogRiskWarnAt,
           controlIntervalMsMin, controlIntervalMsMax, controlBboxMaxDeg,
           fleetPositionPrecision,
