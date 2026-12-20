@@ -68,7 +68,13 @@ const MAX_EVENT_LOGS = 60;
 const INITIAL_BACKOFF_MS = 1_500;
 const MAX_BACKOFF_MS = 30_000;
 const RATE_LIMIT_BACKOFF_MS = 15_000;
-const MOVEEND_DEBOUNCE_MS = 400;
+const MOVEEND_DEBOUNCE_MS = 700;
+
+// A flyTo across the corridor emits moveend repeatedly as it settles, and
+// 400ms of debounce could not span a multi-second flight: one Reset View sent
+// fifteen subscribes for viewports nobody was looking at. Below this, the
+// viewport has not really changed and the fleet frame would be identical.
+const BBOX_EPSILON_DEG = 0.004;
 
 type MapThemeMode = "light" | "dark";
 
@@ -1424,6 +1430,12 @@ export function LiveMapView({
         window.clearTimeout(moveendTimer);
       }
       moveendTimer = window.setTimeout(() => {
+        // Still flying: the camera will emit another moveend when it lands,
+        // and that is the only viewport worth asking about.
+        if (map.isMoving() || map.isZooming() || map.isRotating()) {
+          handleMoveEnd();
+          return;
+        }
         const bounds = map.getBounds();
         const rawBbox: BoundingBox = [
           bounds.getSouth(),
@@ -1432,6 +1444,13 @@ export function LiveMapView({
           bounds.getEast(),
         ];
         const clamped = clampBboxToLimit(rawBbox, 0.95);
+
+        const prev = currentBboxRef.current;
+        const unchanged =
+          prev &&
+          prev.every((v, i) => Math.abs(v - clamped[i]) < BBOX_EPSILON_DEG);
+        if (unchanged) return;
+
         currentBboxRef.current = clamped;
 
         if (onSubscribeBboxRef.current) {
