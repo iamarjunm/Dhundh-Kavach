@@ -176,7 +176,13 @@ async function onMessage(event, connId) {
       return ok();
     case 'setLang': {
       const next = resolveLang(msg.lang);
-      await store.putConnection(connId, { sid: conn.sid, role: conn.role, lang: next });
+      const updated = { sid: conn.sid, role: conn.role, lang: next };
+      await store.putConnection(connId, updated);
+      // The warm container caches connection metadata, and language is the one
+      // field that changes. Without this the next clip is still resolved in the
+      // old language for as long as the cache lives: the caption switched and
+      // the audio did not.
+      rememberConnection(connId, updated);
       await send(event, connId, { type: 'langChanged', lang: next });
       return ok();
     }
@@ -204,6 +210,14 @@ async function connectionOf(connId) {
   return conn;
 }
 function forgetConnection(connId) { connCache.delete(connId); }
+
+/** Replace what the container believes about a connection, after a change. */
+function rememberConnection(connId, conn) {
+  if (connCache.size >= CONN_CACHE_MAX && !connCache.has(connId)) {
+    connCache.delete(connCache.keys().next().value);
+  }
+  connCache.set(connId, { conn, at: Date.now() });
+}
 
 // --- ping ------------------------------------------------------------------
 

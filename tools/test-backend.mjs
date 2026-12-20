@@ -338,6 +338,42 @@ async function tReconnectSameSid() {
   [first, second, third].forEach(w => { try { w.close(); } catch {} });
 }
 
+async function tSimLangSwitchTakesEffect() {
+  console.log('\n[16] setLang changes the audio, not just the caption');
+  const lat = nextBand(), lon = 77.5;
+  const sim = await connect('sim');
+  await sleep(2000);
+  const fleet = Array.from({ length: 4 }, (_, i) => ({
+    vid: `l${i}`, lat: lat - i * 80 * M, lon, heading: 0, speed: 23.6, hasApp: true
+  }));
+  const tick = (runId) => tx(sim, { type: 'simTick', runId, t: 0, vehicles: fleet,
+    hazards: [{ vid: 'l0', kind: 'brake', gpsConfirmed: true }] });
+
+  sim.frames.length = 0;
+  tick('lang-hi');
+  await sleep(2500);
+  const hi = last(sim, 'simAlerts');
+  check('defaults to hindi clips',
+        hi && hi.alerts.every(a => a.clipUrl?.startsWith('/voice/hi/')),
+        JSON.stringify(hi?.alerts?.[0]?.clipUrl));
+
+  // No pause: the container caches connection metadata, and this used to keep
+  // resolving the old language until that cache expired.
+  sim.frames.length = 0;
+  tx(sim, { type: 'setLang', lang: 'en' });
+  await sleep(600);
+  tick('lang-en');
+  await sleep(2500);
+  const en = last(sim, 'simAlerts');
+  check('switches to english immediately',
+        en && en.alerts.length > 0 && en.alerts.every(a => a.clipUrl?.startsWith('/voice/en/')),
+        JSON.stringify(en?.alerts?.[0]?.clipUrl));
+  check('wording switches with the clip',
+        en && en.alerts.every(a => !a.text || /[A-Za-z]/.test(a.text)),
+        JSON.stringify(en?.alerts?.[0]?.text));
+  sim.close();
+}
+
 async function tSimOnControlMap() {
   console.log('\n[15] simulated fleet on the control map');
   const lat = nextBand(), lon = 77.5;
@@ -386,7 +422,7 @@ const main = async () => {
                    tReporterTooFar, tNoPosition, tManualNeedsConfirmation,
                    tRateLimit, tBadPayloads, tProtocolVersion, tControlFeed,
                    tSimulator, tLatency, tLanguage, tReconnectSameSid,
-                   tSimOnControlMap]) {
+                   tSimOnControlMap, tSimLangSwitchTakesEffect]) {
     try { await t(); } catch (e) { fail++; console.log(`  ERROR ${t.name}: ${e.message}`); }
   }
   console.log(`\n${pass} passed, ${fail} failed`);
