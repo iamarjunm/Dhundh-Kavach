@@ -20,7 +20,10 @@ const nextConfig: NextConfig = {
       process.env.AMAZON_LOCATION_REGION ||
       "ap-southeast-2",
     NEXT_PUBLIC_MAP_STYLE_URL:
-      process.env.NEXT_PUBLIC_MAP_STYLE_URL || process.env.MAP_STYLE_URL || "",
+      process.env.NEXT_PUBLIC_MAP_STYLE_URL ||
+      process.env.MAP_STYLE_URL ||
+      process.env.AMAZON_LOCATION_STYLE_URL ||
+      "",
     NEXT_PUBLIC_REST_BASE_URL:
       process.env.NEXT_PUBLIC_REST_BASE_URL || process.env.REST_BASE_URL || "",
   },
