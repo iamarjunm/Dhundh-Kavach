@@ -116,14 +116,24 @@ export function stopActiveAlertAudio(): void {
 export interface PlayClipAudioOptions {
   muted?: boolean;
   withSynthTone?: boolean;
-  clipUrl?: string;
+  clipUrl?: string | null;
   onPlayExternal?: (clipKey: string, clipUrl?: string) => void;
+  /**
+   * Language for the fallback path only. Clips are language-scoped on disk as
+   * /voice/<lang>/<key>.mp3, so without this the fallback resolves to a path
+   * that does not exist.
+   */
+  lang?: string;
 }
 
-function resolveCandidateClipUrl(cleanKey: string, clipUrl?: string): string {
+function resolveCandidateClipUrl(
+  cleanKey: string,
+  clipUrl?: string | null,
+  lang?: string
+): string {
   const trimmed = clipUrl?.trim();
   if (!trimmed) {
-    return `/voice/${cleanKey}.mp3`;
+    return `/voice/${lang || "hi"}/${cleanKey}.mp3`;
   }
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
@@ -162,14 +172,14 @@ export function playClipAudio(
 
   // When parent owns centralized MP3 playback via onPlayClip, avoid duplicate <Audio>
   if (onPlayExternal) {
-    onPlayExternal(cleanKey, clipUrl);
+    onPlayExternal(cleanKey, clipUrl ?? undefined);
     return;
   }
 
   stopActiveAlertAudio();
 
-  const fallbackUrl = `/voice/${cleanKey}.mp3`;
-  const primaryUrl = resolveCandidateClipUrl(cleanKey, clipUrl);
+  const fallbackUrl = `/voice/${options.lang || "hi"}/${cleanKey}.mp3`;
+  const primaryUrl = resolveCandidateClipUrl(cleanKey, clipUrl, options.lang);
 
   const playUrl = (url: string) => {
     const audio = new Audio(url);
