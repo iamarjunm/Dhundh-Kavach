@@ -18,11 +18,22 @@ export const AMAZON_LOCATION_REGION: string =
   process.env.AMAZON_LOCATION_REGION ||
   "ap-southeast-2";
 
+export const HAS_EXPLICIT_WSS_URL: boolean = Boolean(
+  (process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || "").trim()
+);
+
+export const HAS_EXPLICIT_REST_BASE_URL: boolean = Boolean(
+  (process.env.NEXT_PUBLIC_REST_BASE_URL || process.env.REST_BASE_URL || "").trim()
+);
+
 export const MAP_STYLE_URL: string = (
   process.env.NEXT_PUBLIC_MAP_STYLE_URL ||
   process.env.MAP_STYLE_URL ||
+  process.env.AMAZON_LOCATION_STYLE_URL ||
   ""
 ).trim();
+
+export const HAS_EXPLICIT_MAP_STYLE_URL: boolean = Boolean(MAP_STYLE_URL);
 
 function deriveRestBaseUrl(wssUrl: string): string {
   const trimmed = wssUrl.trim();

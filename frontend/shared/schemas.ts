@@ -362,10 +362,10 @@ export interface FleetFrame {
   counts: {
     vehicles: number;
     hazards: number;
-    alertsLast60s: number;
     /** Present when the server reports simulated traffic separately. */
     simulated?: number;
     fogCells?: number;
+    alertsLast60s?: number;
   };
 }
 
@@ -695,7 +695,8 @@ export function isFleetFrame(value: unknown): value is FleetFrame {
     isRecord(value.counts) &&
     isFiniteNumber(value.counts.vehicles) &&
     isFiniteNumber(value.counts.hazards) &&
-    isFiniteNumber(value.counts.alertsLast60s)
+    (value.counts.alertsLast60s === undefined ||
+      isFiniteNumber(value.counts.alertsLast60s))
   );
 }
 
