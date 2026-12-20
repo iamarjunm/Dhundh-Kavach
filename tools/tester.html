@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dhundh Kavach Test Rig</title>
+<style>
+  :root{
+    --bg:#0e1116; --panel:#161b22; --line:#262d36; --ink:#e6edf3; --dim:#8b949e;
+    --accent:#58a6ff; --good:#3fb950; --warn:#d29922; --crit:#f85149; --mono:ui-monospace,"SF Mono",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+  .wrap{max-width:1200px;margin:0 auto;padding:16px}
+  h1{font-size:18px;margin:0 0 2px}
+  .sub{color:var(--dim);font-size:13px;margin-bottom:14px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:860px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .card h2{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
+  label{display:block;font-size:12px;color:var(--dim);margin:8px 0 3px}
+  input,select{width:100%;background:#0d1117;border:1px solid var(--line);color:var(--ink);
+    border-radius:6px;padding:7px 9px;font:13px var(--mono)}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  .row>*{flex:1;min-width:110px}
+  button{background:#21262d;border:1px solid var(--line);color:var(--ink);border-radius:7px;
+    padding:10px 12px;font:600 13px system-ui;cursor:pointer;min-height:40px}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121f}
+  button.danger{background:var(--crit);border-color:var(--crit);color:#2a0705}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:4px;background:var(--dim);margin-right:6px}
+  .dot.on{background:var(--good)} .dot.err{background:var(--crit)}
+  .road{position:relative;height:190px;background:#0d1117;border:1px solid var(--line);
+    border-radius:8px;margin:10px 0;overflow:hidden}
+  .lane{position:absolute;left:50%;top:0;bottom:0;width:2px;background:repeating-linear-gradient(
+    180deg,var(--line) 0 12px,transparent 12px 26px)}
+  .car{position:absolute;left:50%;transform:translateX(-50%);width:26px;height:40px;border-radius:5px;
+    border:2px solid var(--ink);display:flex;align-items:center;justify-content:center;
+    font:700 11px var(--mono);transition:top .35s linear}
+  .car.lead{background:var(--crit);border-color:var(--crit);color:#2a0705}
+  .car.follow{background:transparent;color:var(--ink)}
+  .gap{position:absolute;right:10px;font:600 12px var(--mono);color:var(--dim)}
+  .alert{border-radius:8px;padding:14px;margin-top:10px;border:2px solid var(--line);background:#0d1117}
+  .alert.advisory{border-color:var(--warn)} .alert.warning{border-color:#f0883e}
+  .alert.critical{border-color:var(--crit);background:#2a0d0c}
+  .big{font:700 42px/1 var(--mono)}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font:12px var(--mono);margin-top:10px}
+  .kv span:nth-child(odd){color:var(--dim)}
+  #log{height:260px;overflow-y:auto;background:#0d1117;border:1px solid var(--line);
+    border-radius:8px;padding:9px;font:11.5px/1.6 var(--mono);white-space:pre-wrap;word-break:break-all}
+  .tx{color:var(--accent)} .rx{color:var(--good)} .er{color:var(--crit)} .mu{color:var(--dim)}
+  .stat{display:flex;gap:16px;flex-wrap:wrap;font:12px var(--mono);color:var(--dim);margin-top:8px}
+  .stat b{color:var(--ink);font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dhundh Kavach test rig</h1>
+  <div class="sub">Two vehicles against the live backend. Lead brakes, follower should hear it.</div>
+
+  <div class="card" style="margin-bottom:14px">
+    <h2>Backend</h2>
+    <label for="ws">WebSocket URL</label>
+    <input id="ws" value="wss://ub0me3z3ib.execute-api.ap-southeast-2.amazonaws.com/v1">
+    <div class="row" style="margin-top:10px">
+      <div><label for="lang">Follower language</label>
+        <select id="lang"><option value="hi">हिंदी</option><option value="en">English</option></select></div>
+      <div><label for="cls">Follower vehicle</label>
+        <select id="cls"><option>car</option><option>truck</option><option>bus</option><option>motorcycle</option></select></div>
+      <div><label for="gap">Gap (m)</label><input id="gap" type="number" value="500" min="50" max="1500"></div>
+      <div><label for="spd">Speed (km/h)</label><input id="spd" type="number" value="80" min="10" max="120"></div>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <button id="connect" class="primary">Connect both</button>
+      <button id="drive" disabled>Start driving</button>
+      <button id="disconnect" disabled>Disconnect</button>
+    </div>
+    <div class="stat">
+      <span><span class="dot" id="d1"></span>lead <b id="s1">idle</b></span>
+      <span><span class="dot" id="d2"></span>follower <b id="s2">idle</b></span>
+      <span>pings <b id="np">0</b></span>
+      <span>alerts <b id="na">0</b></span>
+      <span>last latency <b id="lat">–</b></span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Road</h2>
+      <div class="road" id="road">
+        <div class="lane"></div>
+        <div class="car lead" id="carLead" style="top:12px">L</div>
+        <div class="car follow" id="carFollow" style="top:130px">F</div>
+        <div class="gap" id="gapLabel" style="top:70px">–</div>
+      </div>
+      <div class="row">
+        <button id="brake" class="danger" disabled>Lead brakes hard</button>
+        <button id="crash" class="danger" disabled>Lead crashes</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button id="manual" disabled>Manual report</button>
+        <button id="clearlog">Clear log</button>
+      </div>
+      <div id="alertBox"></div>
+    </div>
+
+    <div class="card">
+      <h2>Frames</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let lead = null, follow = null, driving = null, keepalive = null, audioReady = false;
+let pings = 0, alerts = 0, hazardAt = 0;
+let leadX = 0, followX = 0;
+const M = 1 / 111320;
+const BASE_LAT = 28.40 + Math.random() * 0.4, BASE_LON = 77.5;
+
+function log(kind, text) {
+  const el = $('log');
+  const t = new Date().toLocaleTimeString('en-GB', {hour12:false});
+  const cls = kind === 'tx' ? 'tx' : kind === 'rx' ? 'rx' : kind === 'er' ? 'er' : 'mu';
+  const arrow = kind === 'tx' ? '→' : kind === 'rx' ? '←' : ' ';
+  el.insertAdjacentHTML('beforeend', `<span class="mu">${t}</span> <span class="${cls}">${arrow} ${text}</span>\n`);
+  el.scrollTop = el.scrollHeight;
+}
+
+// Mobile browsers refuse audio that no gesture started. Unlock on the first click.
+function unlockAudio() {
+  if (audioReady) return;
+  try {
+    const a = new Audio('data:audio/mp3;base64,//uQxAAAAAAAAAAAAAAAAAAAAAAAWGluZwAAAA8AAAACAAACcQCA');
+    a.volume = 0; a.play().catch(()=>{}); audioReady = true;
+    log('mu', 'audio unlocked');
+  } catch {}
+}
+document.addEventListener('click', unlockAudio, { once: true });
+
+function connect(role, lang, which) {
+  return new Promise((res, rej) => {
+    const sid = crypto.randomUUID();
+    const url = `${$('ws').value.trim()}?sid=${sid}&role=driver&lang=${lang}&pv=1`;
+    const ws = new WebSocket(url);
+    ws.sid = sid; ws.which = which;
+    ws.onopen = () => { send(ws, { type: 'hello' }); res(ws); };
+    ws.onerror = () => { $(which === 'lead' ? 'd1' : 'd2').className = 'dot err'; rej(new Error(which)); };
+    ws.onclose = () => {
+      $(which === 'lead' ? 'd1' : 'd2').className = 'dot';
+      $(which === 'lead' ? 's1' : 's2').textContent = 'closed';
+    };
+    ws.onmessage = e => onFrame(ws, JSON.parse(e.data));
+    setTimeout(() => rej(new Error('timeout ' + which)), 12000);
+  });
+}
+function send(ws, obj) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify(obj));
+  log('tx', `${ws.which}: ${JSON.stringify(obj)}`);
+}
+
+function onFrame(ws, m) {
+  log(m.type === 'error' ? 'er' : 'rx', `${ws.which}: ${JSON.stringify(m)}`);
+  if (m.type === 'connected') {
+    $(ws.which === 'lead' ? 'd1' : 'd2').className = 'dot on';
+    $(ws.which === 'lead' ? 's1' : 's2').textContent = `ready (${m.lang})`;
+  }
+  if (m.type === 'error' && m.code === 'RATE_LIMITED') {
+    log('mu', `rate limit: retry in ${Math.ceil((m.retryAfterMs||0)/1000)}s (${m.limit} per ${m.windowMs/1000}s)`);
+  }
+  if (m.type === 'hazardAck' && m.accepted && m.alerted === 0) {
+    log('mu', `accepted but nobody alerted: ${m.reason} (${m.behind} vehicle(s) behind)`);
+  }
+  if (m.type === 'alert' && ws.which === 'follow') showAlert(m);
+  if (m.type === 'clear' && ws.which === 'follow') $('alertBox').innerHTML = '';
+}
+
+function showAlert(m) {
+  alerts++; $('na').textContent = alerts;
+  if (hazardAt) { $('lat').textContent = (Date.now() - hazardAt) + ' ms'; hazardAt = 0; }
+  $('alertBox').innerHTML = `
+    <div class="alert ${m.urgency}">
+      <div style="color:var(--dim);font-size:12px;text-transform:uppercase;letter-spacing:.08em">${m.urgency}</div>
+      <div class="big">${m.distanceM}<span style="font-size:20px"> m</span></div>
+      <div class="kv">
+        <span>kind</span><span>${m.kind}${m.manualKind ? ' / ' + m.manualKind : ''}</span>
+        <span>clip</span><span>${m.clipUrl || m.clipKey}</span>
+        <span>stopping margin</span><span>${m.marginRatio ?? '–'}</span>
+        <span>time to hazard</span><span>${m.timeToHazardS ?? '–'} s</span>
+        <span>advised speed</span><span>${m.advisedSpeedKmh ?? '–'} km/h</span>
+        <span>safe speed</span><span>${m.safeSpeedKmh ?? '–'} km/h <span style="color:var(--dim)">(${m.safeSpeedBasis ?? '–'})</span></span>
+        <span>road</span><span>${m.roadClass ?? '–'}${m.onCurve ? ' (on a curve)' : ''}${m.cornerLimited ? ', corner limited' : ''}</span>
+        <span>confidence</span><span>${m.confidence} from ${m.reports} report(s)</span>
+      </div>
+    </div>`;
+  if (m.clipUrl) {
+    const a = new Audio('..' + m.clipUrl);
+    a.play().then(() => log('mu', 'played ' + m.clipUrl))
+            .catch(err => log('er', 'audio blocked: ' + err.message + ' (serve over http, not file://)'));
+  }
+}
+
+function render() {
+  const gap = Math.max(0, leadX - followX);
+  const h = $('road').clientHeight, span = Math.max(gap, 100);
+  $('carLead').style.top = '12px';
+  $('carFollow').style.top = Math.min(h - 52, 12 + (gap / span) * (h - 64)) + 'px';
+  $('gapLabel').textContent = Math.round(gap) + ' m';
+}
+
+$('connect').onclick = async () => {
+  unlockAudio();
+  try {
+    $('connect').disabled = true;
+    const gap = Number($('gap').value);
+    leadX = gap; followX = 0;
+    lead = await connect('driver', 'hi', 'lead');
+    follow = await connect('driver', $('lang').value, 'follow');
+    await new Promise(r => setTimeout(r, 1200));
+    sendPings();
+    // Positions expire after 60 s, so keep them fresh while idle. Without this
+    // the hazard buttons fail with NO_POSITION after a minute of sitting there.
+    keepalive = setInterval(() => { if (!driving) sendPings(); }, 20000);
+    ['drive','disconnect','brake','crash','manual'].forEach(b => $(b).disabled = false);
+    render();
+  } catch (e) { log('er', 'connect failed: ' + e.message); $('connect').disabled = false; }
+};
+
+function sendPings() {
+  const v = Number($('spd').value) / 3.6;
+  send(lead,   { type:'ping', seq:++pings, lat: BASE_LAT + leadX * M,   lon: BASE_LON,
+                 heading: 0, speed: v, acc: 6, vehicleClass: 'car' });
+  send(follow, { type:'ping', seq:pings,   lat: BASE_LAT + followX * M, lon: BASE_LON,
+                 heading: 0, speed: v, acc: 6, vehicleClass: $('cls').value });
+  $('np').textContent = pings;
+  render();
+}
+
+$('drive').onclick = () => {
+  if (driving) { clearInterval(driving); driving = null; $('drive').textContent = 'Start driving'; return; }
+  $('drive').textContent = 'Stop driving';
+  driving = setInterval(() => {
+    const v = Number($('spd').value) / 3.6;
+    leadX += v * 3; followX += v * 3;
+    sendPings();
+  }, 3000);
+};
+
+const hazard = extra => {
+  hazardAt = Date.now();
+  send(lead, { type:'hazard', clientEventId: crypto.randomUUID(),
+    lat: BASE_LAT + leadX * M, lon: BASE_LON, heading: 0,
+    speed: Number($('spd').value) / 3.6 * 0.8, gpsConfirmed: true, ...extra });
+};
+$('brake').onclick  = () => hazard({ kind:'brake', peak:7.8, durationMs:640 });
+$('crash').onclick  = () => hazard({ kind:'crash', peak:42, durationMs:300 });
+$('manual').onclick = () => hazard({ kind:'manual', manualKind:'object' });
+$('clearlog').onclick = () => $('log').textContent = '';
+
+// The dropdown used to only apply at connect time, which made it look broken.
+$('lang').onchange = () => {
+  if (follow && follow.readyState === 1) {
+    send(follow, { type: 'setLang', lang: $('lang').value });
+  } else {
+    log('mu', 'language will apply when you connect');
+  }
+};
+$('cls').onchange = () => {
+  if (follow && follow.readyState === 1) { sendPings(); log('mu', 'vehicle class sent with next ping'); }
+};
+$('disconnect').onclick = () => {
+  if (driving) { clearInterval(driving); driving = null; $('drive').textContent = 'Start driving'; }
+  if (keepalive) { clearInterval(keepalive); keepalive = null; }
+  [lead, follow].forEach(w => w && w.close());
+  ['drive','disconnect','brake','crash','manual'].forEach(b => $(b).disabled = true);
+  $('connect').disabled = false;
+};
+render();
+log('mu', 'ready. Connect both, then Start driving, then Lead brakes hard.');
+</script>
+</body>
+</html>

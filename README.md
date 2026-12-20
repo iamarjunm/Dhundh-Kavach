@@ -1,43 +1,124 @@
-# Dhundh Kavach — Protocol v1.2 Frontend Monorepo
+# Dhundh Kavach
 
-**Dhundh Kavach** is a real-time fog highway collision-avoidance system. This frontend npm workspaces monorepo implements the **Protocol v1.2** WebSocket & REST contract (`pv=1`, region `ap-southeast-2`) across the **production driver mobile app** (Expo SDK 58 / React Native) and the **web control room & simulator** (Next.js App Router + Tailwind CSS v4 + `lucide-react` + MapLibre GL JS).
+A fog pile-up early warning system for Indian expressways. A phone detects a
+hard brake or a crash, the backend works out who is close enough behind to be
+in danger, and those drivers hear a spoken warning before they can see what
+they are about to hit.
+
+One repository: the AWS backend, the driver app, and the control room.
 
 ---
 
-## Monorepo Layout
+## Repository layout
 
 ```text
 dhundh-kavach/
-├── shared/                     # @dhundh-kavach/shared
-│   ├── schemas.ts              # Protocol v1.2 TypeScript types, helpers & runtime guards
-│   ├── schemas.json            # Draft 2020-12 JSON Schema for all v1.2 frames
-│   ├── mock-ws-server.js       # Local Protocol v1.2 WebSocket server (ws://localhost:8080)
-│   ├── test-two-phone-sim.js   # Two-phone + control room Protocol v1.2 E2E test suite
-│   └── assets/audio/           # Pre-generated Amazon Polly MP3 voice clips & fallback tracks
-├── mobile-app/                 # @dhundh-kavach/mobile-app (Expo SDK 58, production role=driver)
-│   ├── assets/logo.png         # App icon, splash & brand emblem
-│   └── src/
-│       ├── config/env.ts       # WSS_URL (+ LAN dev-host auto-discovery), REST_BASE_URL, MAP_STYLE_URL
-│       ├── context/PreferencesContext.tsx  # AsyncStorage prefs (UI lang, voice lang, theme, vehicleClass)
-│       ├── i18n/translations.ts            # Independent English & Hindi UI copy
-│       ├── theme/theme.ts                  # Light (default) & Dark automotive palettes
-│       ├── services/           # wsClient, audioAlertService (expo-audio), backgroundLocationService
-│       ├── components/         # SettingsModal.tsx, SignalBars.tsx, RoadAheadModal.tsx (Hybrid Map + Heatmap)
-│       └── screens/DriverHUD.tsx           # Single-screen standby & cockpit (+ 2-step OnboardingScreen)
-└── web-dashboard/              # @dhundh-kavach/web-dashboard (Next.js, role=control + role=sim)
-    ├── public/logo.png         # Header brand badge & favicon
-    └── src/
-        ├── app/                # page.tsx, layout.tsx, globals.css, /voice/[...path]/route.ts
-        ├── context/            # ThemeContext.tsx (dk_web_theme) & WebSocketContext.tsx
-        └── components/
-            ├── DashboardShell.tsx          # 2-tab shell (Live Map default + Simulator)
-            ├── SignalStrengthBars.tsx      # 4-bar link & telemetry freshness meter
-            ├── DemoPhoneAlertModal.tsx     # Ephemeral role=driver ahead-hazard alert tester
-            ├── map/            # <LiveMapView /> (full-screen MapLibre GL + proxied Amazon Location)
-            └── simulator/      # <HighwaySimulator /> (centered Car 1, zero-overlap, edge cases)
+├── backend/                    # WebSocket + REST handlers, deployed to Lambda
+│   ├── src/                    # handler, hazard logic, stopping physics, i18n
+│   └── scripts/                # voice clip generation, caption table emitter
+├── infra/                      # CloudFormation: API Gateway, Lambda, Redis, DynamoDB
+├── tools/                      # live test suites and scenario runners
+├── voice/                      # pre-generated Amazon Polly clips (committed)
+├── web/                        # standalone backend demo page
+├── shared/                     # @dhundh-kavach/shared — protocol types and guards
+├── mobile-app/                 # @dhundh-kavach/mobile-app — Expo SDK 58, role=driver
+└── web-dashboard/              # @dhundh-kavach/web-dashboard — Next.js control room
 ```
 
 ---
+
+## Architecture
+
+```
+phone  --wss-->  API Gateway (WebSocket)  -->  Lambda  -->  Redis   (positions, geo search)
+                                                        \-> DynamoDB (hazards, connections)
+       <--wss--  push to vehicles behind  <--------------/
+```
+
+Two stores, each doing what it is good at:
+
+- **Redis** holds vehicle positions. They are ephemeral, high-write and need radius
+  queries. `GEOSEARCH BYRADIUS` answers "who is within 1 km" directly, with no cell
+  partitioning and therefore no cell-boundary bugs.
+- **DynamoDB** holds hazards and connections, which must survive and expire by TTL.
+
+Cells of about 1.1 km are still used, but only for hazard storage, per-cell speed
+baselines and the cascade cap.
+
+### Critical path
+
+Alert first, persist after. The recipient list does not depend on the database
+write, so the warning goes out while the write is still in flight.
+
+A cold Lambda costs 300-800 ms, far more than any network tuning wins back, so a
+scheduled ping keeps the container warm.
+
+## Safety rules in the code
+
+These are the ones that stop the system causing the harm it exists to prevent.
+
+| Rule | Why |
+| --- | --- |
+| Reaction suppression | A car braking *because* it was warned must not be reported as a new hazard, or the system manufactures a cascade |
+| Cascade cap | At most 3 new hazards per cell per 30 s |
+| Directional speed baseline | A hazard is an anomaly against that cell's own median speed, per heading quadrant. Toll plazas and congestion stay silent |
+| 25 m same-vehicle rule | Covers self-alerting, the passenger's second phone, and the two-phones-in-one-car confirmation hole |
+| Stable heading | Median over recent fixes, so one bad GPS sample cannot flip which carriageway we think a vehicle is on |
+| Already-passed suppression | Once a hazard is behind you, you stop being warned about it |
+| Calm wording | Every clip asks for gradual slowing and never says "brake". A panic stop in fog is itself a pile-up risk |
+
+---
+
+## Deploying
+
+```sh
+aws login --profile dhundh
+
+cd backend && npm install
+rm -rf build && mkdir build && cp src/*.mjs build/ && cp package.json build/
+cd build && npm install --omit=dev
+
+cd ../../infra
+aws cloudformation package --template-file template.yaml \
+  --s3-bucket <deploy-bucket> --output-template-file packaged.yaml
+aws cloudformation deploy --template-file packaged.yaml \
+  --stack-name dhundh-kavach --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND
+```
+
+Removing everything afterwards:
+
+```sh
+aws cloudformation delete-stack --stack-name dhundh-kavach
+```
+
+## Voice clips
+
+Generated once, committed, precached by the service worker. Polly is never called
+on the warning path.
+
+```sh
+node backend/scripts/generate-voice.mjs --out voice
+```
+
+40 clips: 4 hazard families x 5 distance buckets x 2 languages, 748 KB total.
+
+## Region
+
+Deployed to `ap-southeast-2`. The account is restricted to that region by an
+organisation policy, so Mumbai is not available. This adds roughly 160 ms to the
+round trip from India. In production this runs in `ap-south-1`.
+
+## Honest limits
+
+- Helps only vehicles running the app. It adds to careful driving; it does not
+  replace it.
+- A web app needs the screen on. Background operation needs a native wrapper.
+- Detection thresholds are tuned on a handful of phones and need real road testing.
+- Session ids persist per device, so traffic is pseudonymous rather than anonymous.
+
+---
+
+# Frontend
 
 ## System Architecture (Protocol v1.2)
 

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dhundh Kavach Scenarios</title>
+<style>
+  :root{--bg:#0e1116;--panel:#161b22;--line:#262d36;--ink:#e6edf3;--dim:#8b949e;
+    --accent:#58a6ff;--good:#3fb950;--warn:#d29922;--crit:#f85149;
+    --mono:ui-monospace,"SF Mono",Menlo,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,sans-serif}
+  .wrap{max-width:1250px;margin:0 auto;padding:16px}
+  h1{font-size:18px;margin:0 0 2px}.sub{color:var(--dim);font-size:13px;margin-bottom:14px}
+  .bar{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:14px}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  input{background:#0d1117;border:1px solid var(--line);color:var(--ink);border-radius:6px;
+    padding:7px 9px;font:12px var(--mono);flex:1;min-width:260px}
+  button{background:#21262d;border:1px solid var(--line);color:var(--ink);border-radius:7px;
+    padding:9px 13px;font:600 13px system-ui;cursor:pointer;min-height:38px}
+  button:hover:not(:disabled){border-color:var(--accent)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121f}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:900px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .card h2{font:600 12px system-ui;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:0 0 10px}
+  .sc{border:1px solid var(--line);border-radius:8px;padding:11px;margin-bottom:8px;background:#0d1117}
+  .sc.pass{border-color:var(--good)} .sc.fail{border-color:var(--crit)} .sc.run{border-color:var(--accent)}
+  .sc h3{font:600 14px system-ui;margin:0 0 3px;display:flex;justify-content:space-between;gap:8px}
+  .sc p{margin:0;color:var(--dim);font-size:12.5px}
+  .sc .exp{color:var(--dim);font-size:12px;margin-top:5px;font-style:italic}
+  .tag{font:700 10.5px var(--mono);padding:3px 8px;border-radius:11px;white-space:nowrap}
+  .tag.pass{background:var(--good);color:#06240f} .tag.fail{background:var(--crit);color:#2a0705}
+  .tag.run{background:var(--accent);color:#06121f} .tag.idle{background:#21262d;color:var(--dim)}
+  .res{margin-top:9px;font:11.5px/1.65 var(--mono);color:var(--ink);
+    background:#0e1116;border:1px solid var(--line);border-radius:6px;padding:8px;white-space:pre-wrap}
+  #log{height:520px;overflow-y:auto;background:#0d1117;border:1px solid var(--line);
+    border-radius:8px;padding:9px;font:11px/1.6 var(--mono);white-space:pre-wrap;word-break:break-all}
+  .tx{color:var(--accent)}.rx{color:var(--good)}.er{color:var(--crit)}.mu{color:var(--dim)}
+  .totals{font:12px var(--mono);color:var(--dim);margin-top:8px}
+  .totals b{color:var(--ink)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Dhundh Kavach scenarios</h1>
+  <div class="sub">Every case gets fresh connections, so rate limits and alert dedup from one run never affect the next.</div>
+
+  <div class="bar">
+    <div class="row">
+      <input id="ws" value="wss://ub0me3z3ib.execute-api.ap-southeast-2.amazonaws.com/v1">
+      <button id="runall" class="primary">Run all</button>
+      <button id="stop" disabled>Stop</button>
+      <button id="clear">Clear log</button>
+    </div>
+    <div class="totals" id="totals">not run yet</div>
+  </div>
+
+  <div class="grid">
+    <div class="card"><h2>Scenarios</h2><div id="list"></div></div>
+    <div class="card"><h2>Frames</h2><div id="log"></div></div>
+  </div>
+</div>
+
+<script type="module">
+import { SCENARIOS, M, band } from './scenarios.js';
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let stopped = false, audioOk = false;
+
+function log(kind, text) {
+  const el = $('log'), t = new Date().toLocaleTimeString('en-GB', {hour12:false});
+  const cls = {tx:'tx', rx:'rx', er:'er'}[kind] || 'mu';
+  const arrow = kind === 'tx' ? '→' : kind === 'rx' ? '←' : ' ';
+  el.insertAdjacentHTML('beforeend', `<span class="mu">${t}</span> <span class="${cls}">${arrow} ${text}</span>\n`);
+  el.scrollTop = el.scrollHeight;
+}
+document.addEventListener('click', () => {
+  if (audioOk) return;
+  try { const a = new Audio(); a.volume = 0; a.play().catch(()=>{}); audioOk = true; } catch {}
+}, { once: true });
+
+function render() {
+  $('list').innerHTML = SCENARIOS.map(s => `
+    <div class="sc" id="sc-${s.id}">
+      <h3>${s.name}<span class="tag idle" id="tag-${s.id}">idle</span></h3>
+      <p>${s.blurb}</p>
+      <div class="exp">Expect: ${s.expect}</div>
+      <div class="res" id="res-${s.id}" hidden></div>
+      <div class="row" style="margin-top:9px"><button data-run="${s.id}">Run this one</button></div>
+    </div>`).join('');
+  $('list').querySelectorAll('[data-run]').forEach(b =>
+    b.onclick = () => runOne(SCENARIOS.find(s => s.id === b.dataset.run)));
+}
+
+function setTag(id, state, text) {
+  const t = $('tag-' + id); t.className = 'tag ' + state; t.textContent = text || state;
+  $('sc-' + id).className = 'sc ' + (state === 'idle' ? '' : state);
+}
+
+function connect(label, lang) {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(`${$('ws').value.trim()}?sid=${crypto.randomUUID()}&role=driver&lang=${lang || 'hi'}&pv=1`);
+    ws.label = label; ws.alerts = []; ws.clears = []; ws.acks = []; ws.errors = [];
+    ws.onopen = () => { ws.send(JSON.stringify({ type: 'hello' })); res(ws); };
+    ws.onerror = () => rej(new Error('socket ' + label));
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      log(m.type === 'error' ? 'er' : 'rx', `${label}: ${JSON.stringify(m)}`);
+      if (m.type === 'alert') { m.via = label; ws.alerts.push(m); play(m); }
+      if (m.type === 'clear') ws.clears.push(m);
+      if (m.type === 'hazardAck') ws.acks.push(m);
+      if (m.type === 'error') ws.errors.push(m);
+    };
+    setTimeout(() => rej(new Error('connect timeout ' + label)), 12000);
+  });
+}
+const tx = (ws, o) => { ws.send(JSON.stringify(o)); log('tx', `${ws.label}: ${JSON.stringify(o)}`); };
+function play(m) {
+  if (!m.clipUrl) return;
+  new Audio('..' + m.clipUrl).play()
+    .then(() => log('mu', 'played ' + m.clipUrl))
+    .catch(() => log('mu', 'audio blocked (serve over http)'));
+}
+
+async function runOne(s) {
+  stopped = false;
+  setTag(s.id, 'run', 'running');
+  const res = $('res-' + s.id); res.hidden = false; res.textContent = 'connecting...';
+  const lat = band(), lon = 77.5;
+  const spec = s.build(lat, lon);
+  const socks = {};
+  try {
+    for (const v of spec.vehicles) {
+      socks[v.id] = await connect(v.id, v.lang);
+      await sleep(150);
+    }
+    await sleep(1400);
+    for (const v of spec.vehicles) {
+      tx(socks[v.id], { type:'ping', seq:1, lat:v.lat, lon:v.lon, heading:v.heading,
+        speed:v.speed, acc:6, vehicleClass:v.cls });
+    }
+    await sleep(2200);
+    Object.values(socks).forEach(w => { w.alerts.length = 0; w.clears.length = 0; w.acks.length = 0; w.errors.length = 0; });
+
+    const fire = (step) => {
+      const v = spec.vehicles.find(x => x.id === step.from);
+      tx(socks[step.from], { type:'hazard', clientEventId: crypto.randomUUID(),
+        kind: step.kind, manualKind: step.manualKind,
+        lat: v.lat, lon: v.lon, heading: v.heading, speed: v.speed * 0.8,
+        peak: step.kind === 'crash' ? 42 : 7.8,
+        durationMs: step.kind === 'crash' ? 300 : 640, gpsConfirmed: true });
+    };
+
+    if (spec.spam) { for (let i = 0; i < spec.spam.times; i++) { fire(spec.spam); await sleep(220); } }
+    if (spec.act) fire(spec.act);
+    await sleep(2600);
+    if (spec.then) { await sleep(spec.then.afterMs || 0); fire(spec.then); await sleep(2800); }
+    if (spec.drivePast) {
+      await sleep(spec.drivePast.afterMs || 0);
+      // Drive past in realistic steps: one big jump trips the implausible
+      // movement check, which is the backend being right and the test wrong.
+      const v = spec.vehicles.find(x => x.id === spec.drivePast.who);
+      let y = v.lat;
+      for (let i = 0; i < spec.drivePast.steps; i++) {
+        y += spec.drivePast.stepM * M;
+        tx(socks[v.id], { type:'ping', seq: 2 + i, lat: y, lon: v.lon,
+          heading: v.heading, speed: v.speed, acc: 6, vehicleClass: v.cls });
+        await sleep(2600);
+      }
+      await sleep(1500);
+    }
+
+    const watchers = spec.vehicles.filter(v => v.watch).map(v => socks[v.id]);
+    const alerts = watchers.flatMap(w => w.alerts);
+    const clears = watchers.flatMap(w => w.clears);
+    const acks = Object.values(socks).flatMap(w => w.acks);
+    const errs = Object.values(socks).flatMap(w => w.errors);
+    const ok = !!spec.check(alerts.at(-1), alerts, clears, acks, errs);
+
+    const lines = [];
+    lines.push(`alerts: ${alerts.length}${spec.wantSilence ? '  (expected none)' : ''}`);
+    for (const a of alerts.slice(0, 7))
+      lines.push(`  ${a.via}: ${a.kind}/${a.urgency} ${a.distanceM}m  ${a.clipUrl}  margin=${a.marginRatio} road=${a.roadClass}`);
+    if (clears.length) lines.push(`clears: ${clears.map(c => c.reason).join(', ')}`);
+    const silent = acks.filter(a => a.alerted === 0);
+    if (silent.length) lines.push(`acks with nobody alerted: ${silent.map(a => a.reason).join(', ')}`);
+    if (errs.length) lines.push(`errors: ${errs.map(e => e.code).join(', ')}`);
+    res.textContent = lines.join('\n');
+    setTag(s.id, ok ? 'pass' : 'fail', ok ? 'pass' : 'fail');
+    return ok;
+  } catch (e) {
+    res.textContent = 'error: ' + e.message;
+    setTag(s.id, 'fail', 'error');
+    return false;
+  } finally {
+    Object.values(socks).forEach(w => { try { w.close(); } catch {} });
+  }
+}
+
+$('runall').onclick = async () => {
+  stopped = false; $('runall').disabled = true; $('stop').disabled = false;
+  let pass = 0, fail = 0;
+  for (const s of SCENARIOS) {
+    if (stopped) break;
+    const ok = await runOne(s);
+    ok ? pass++ : fail++;
+    $('totals').innerHTML = `<b>${pass}</b> passed, <b>${fail}</b> failed, ${SCENARIOS.length - pass - fail} to go`;
+    await sleep(600);
+  }
+  $('runall').disabled = false; $('stop').disabled = true;
+};
+$('stop').onclick = () => { stopped = true; $('stop').disabled = true; $('runall').disabled = false; };
+$('clear').onclick = () => $('log').textContent = '';
+
+render();
+log('mu', `${SCENARIOS.length} scenarios loaded. Run all, or run one at a time.`);
+</script>
+</body>
+</html>

@@ -1,9 +1,26 @@
+# Dependencies
 node_modules/
+
+# Environment
 .env
 .env.local
+
+# Build output
 .next/
 .expo/
 dist/
 build/
+backend/build/
+*.tsbuildinfo
+*.zip
+
+# Infrastructure
+.aws-sam/
+packaged.yaml
+
+# Generated voice output (the committed clips live in voice/)
+voice/out/
+
+# Misc
 *.log
 .DS_Store
