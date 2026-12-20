@@ -10,16 +10,14 @@ One repository: the AWS backend, the driver app, and the control room.
 ---
 
 
-<!-- To make this play inline instead of downloading: drag docs/media/demo.mp4
-     into any GitHub issue comment box, copy the github.com/user-attachments
-     URL it returns, and put that URL on a line of its own here. Only GitHub's
-     own upload service gets a player; a repo file renders as a link and a
-     <video> tag is stripped by the sanitiser. -->
+<!-- Demo video: drag docs/media/demo.mp4 into any GitHub issue comment box,
+     copy the github.com/user-attachments URL it returns, and paste that URL
+     on a line of its own here. Only GitHub's own upload service renders a
+     player; a committed file downloads and a <video> tag is stripped. -->
 
-<p align="center">
-  <a href="docs/media/demo.mp4"><img src="docs/media/simulator.jpg" width="820" alt="Dhundh Kavach — 60-second demo"></a>
-</p>
-<p align="center"><strong><a href="docs/media/demo.mp4">▶ Watch the 60-second demo</a></strong> &nbsp;·&nbsp; <a href="https://dhundh-kavach.vercel.app">Live control room</a></p>
+![Highway simulator](docs/media/simulator.jpg)
+
+<p align="center"><a href="https://dhundh-kavach.vercel.app"><strong>Live control room</strong></a></p>
 
 ## Repository layout
 
