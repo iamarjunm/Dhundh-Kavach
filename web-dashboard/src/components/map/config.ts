@@ -64,6 +64,9 @@ export const CORRIDOR_DEFAULT_ZOOM = 11.2;
 export const DEFAULT_CONTROL_BBOX: BoundingBox = [28.32, 77.38, 28.56, 77.66];
 
 export const CONTROL_HEARTBEAT_INTERVAL_MS = 240_000;
+// Advertised in the subscribe frame as the cadence this client would like.
+// The server does not read it: it answers one fleet frame per subscribe and
+// lets the client drive. Kept because it is part of the frame contract.
 export const CONTROL_SUBSCRIBE_INTERVAL_MS = 1_000;
 
 export const CORRIDOR_GEO_BOUNDS = {
