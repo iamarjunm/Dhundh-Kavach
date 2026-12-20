@@ -1,5 +1,5 @@
 import { CORRIDOR_GEO_BOUNDS } from "./config";
-import type { CorridorMilestone, FogCorridorZone } from "./types";
+import type { CorridorMilestone, FogCell, FogDensityLevel } from "./types";
 
 export const SVG_WIDTH = 760;
 export const SVG_HEIGHT = 540;
@@ -110,53 +110,6 @@ export const YAMUNA_RIVER_POINTS: Array<{ lat: number; lng: number }> = [
   { lat: 27.18, lng: 77.95 },
 ];
 
-export const FOG_CORRIDOR_ZONES: FogCorridorZone[] = [
-  {
-    id: "fog-dankaur",
-    name: "Dankaur–Galgotias Sector",
-    kmRange: "KM 18–38",
-    density: "MODERATE",
-    visibilityMeters: 110,
-    startLat: 28.41,
-    startLng: 77.46,
-    endLat: 28.22,
-    endLng: 77.53,
-  },
-  {
-    id: "fog-jewar-tappal",
-    name: "Jewar–Tappal Dense Fog Basin",
-    kmRange: "KM 42–82",
-    density: "DENSE",
-    visibilityMeters: 35,
-    startLat: 28.18,
-    startLng: 77.54,
-    endLat: 27.84,
-    endLng: 77.63,
-  },
-  {
-    id: "fog-mathura",
-    name: "Mathura Riverbank Mist Belt",
-    kmRange: "KM 98–128",
-    density: "DENSE",
-    visibilityMeters: 45,
-    startLat: 27.69,
-    startLng: 77.68,
-    endLat: 27.45,
-    endLng: 77.79,
-  },
-  {
-    id: "fog-agra-approach",
-    name: "Agra Approach Corridor",
-    kmRange: "KM 138–162",
-    density: "PATCHY",
-    visibilityMeters: 185,
-    startLat: 27.38,
-    startLng: 77.84,
-    endLat: 27.22,
-    endLng: 77.98,
-  },
-];
-
 export function buildCorridorLineGeoJson() {
   return {
     type: "FeatureCollection" as const,
@@ -189,68 +142,48 @@ export function buildYamunaRiverGeoJson() {
   };
 }
 
-export function buildFogZonesGeoJson() {
-  const features = FOG_CORRIDOR_ZONES.flatMap((zone) => {
-    const midLat = (zone.startLat + zone.endLat) / 2;
-    const midLng = (zone.startLng + zone.endLng) / 2;
-    const radiusPx =
-      zone.density === "DENSE" ? 46 : zone.density === "MODERATE" ? 36 : 28;
-    const opacity =
-      zone.density === "DENSE" ? 0.34 : zone.density === "MODERATE" ? 0.22 : 0.14;
+/**
+ * Fog drawn from observations, not from a table.
+ *
+ * This used to render a fixed list of invented basins, so the map showed the
+ * same amber patches on a clear evening as in a white-out. Each feature is now
+ * one real reading for one grid cell, and a cell the backend reports as clear
+ * draws nothing at all.
+ */
+export function buildFogZonesGeoJson(cells: FogCell[] = []) {
+  // Below 1 km is fog by the IMD definition the backend categorises against;
+  // mist and clear are real readings too, but they are not worth drawing.
+  const VISIBLE: Record<string, { density: FogDensityLevel; radiusPx: number; opacity: number }> = {
+    very_dense: { density: "DENSE", radiusPx: 46, opacity: 0.34 },
+    dense: { density: "DENSE", radiusPx: 42, opacity: 0.3 },
+    moderate: { density: "MODERATE", radiusPx: 36, opacity: 0.22 },
+    shallow: { density: "PATCHY", radiusPx: 28, opacity: 0.14 },
+  };
 
+  const features = cells.flatMap((c) => {
+    const style = VISIBLE[c.category];
+    if (!style || !Number.isFinite(c.lat) || !Number.isFinite(c.lon)) return [];
     return [
       {
         type: "Feature" as const,
         properties: {
-          id: `${zone.id}-start`,
-          name: zone.name,
-          density: zone.density,
-          visibilityMeters: zone.visibilityMeters,
-          radiusPx: Math.round(radiusPx * 0.8),
-          opacity: opacity * 0.85,
+          id: c.cell,
+          name: `Visibility ${c.visibilityM ?? "?"} m`,
+          density: style.density,
+          visibilityMeters: c.visibilityM ?? 0,
+          observedAt: c.observedAt ?? "",
+          radiusPx: style.radiusPx,
+          opacity: style.opacity,
         },
         geometry: {
           type: "Point" as const,
-          coordinates: [zone.startLng, zone.startLat],
-        },
-      },
-      {
-        type: "Feature" as const,
-        properties: {
-          id: `${zone.id}-mid`,
-          name: zone.name,
-          density: zone.density,
-          visibilityMeters: zone.visibilityMeters,
-          radiusPx,
-          opacity,
-        },
-        geometry: {
-          type: "Point" as const,
-          coordinates: [midLng, midLat],
-        },
-      },
-      {
-        type: "Feature" as const,
-        properties: {
-          id: `${zone.id}-end`,
-          name: zone.name,
-          density: zone.density,
-          visibilityMeters: zone.visibilityMeters,
-          radiusPx: Math.round(radiusPx * 0.8),
-          opacity: opacity * 0.85,
-        },
-        geometry: {
-          type: "Point" as const,
-          coordinates: [zone.endLng, zone.endLat],
+          coordinates: [c.lon, c.lat],
         },
       },
     ];
   });
 
-  return {
-    type: "FeatureCollection" as const,
-    features,
-  };
+  return { type: "FeatureCollection" as const, features };
 }
 
 export function buildMilestonesGeoJson() {

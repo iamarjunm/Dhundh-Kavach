@@ -1,5 +1,6 @@
 import type {
   AlertUrgency,
+  DriverLanguage,
   HazardKind,
   ManualKind,
   SimAlertEntry,
@@ -50,6 +51,10 @@ export interface HighwaySimulatorProps extends SharedSimWsProps {
   initialVisibilityM?: number;
   /** Optional callback fired whenever a Protocol v1.1 `simAlerts` frame arrives. */
   onSimAlertsReceived?: (frame: SimAlertsFrame) => void;
+  /** Language the backend resolves alert audio and wording in. */
+  driverLang?: DriverLanguage;
+  /** Switches that language; the backend re-resolves every clip and caption. */
+  onDriverLangChange?: (next: DriverLanguage) => void;
   /** Optional extra CSS class on root container. */
   className?: string;
 }

@@ -12,6 +12,7 @@ import React, {
 import {
   type BoundingBox,
   type DistanceBucket,
+  type DriverLanguage,
   type FleetFrame,
   type HazardFrame,
   type HazardKind,
@@ -156,6 +157,9 @@ export interface WebSocketContextValue {
   controlLogs: MapEventLogEntry[];
   includeSim: boolean;
   setIncludeSim: (next: boolean) => void;
+  /** Language the backend resolves alert audio and wording in. */
+  driverLang: DriverLanguage;
+  setDriverLang: (next: DriverLanguage) => void;
   updateBbox: (bbox: BoundingBox) => void;
   reconnectControl: () => void;
   // Simulator (role=sim)
@@ -167,7 +171,7 @@ export interface WebSocketContextValue {
   sendSimTick: (tick: SimTickFrame) => boolean;
   subscribeSimAlerts: (listener: SimAlertsListener) => () => void;
   reconnectSim: () => void;
-  // Demo Phone Voice Alert (temporary Protocol v1.2 role=driver session)
+  // Demo Phone Voice Alert (temporary Protocol v1.1 role=driver session)
   sendDemoPhoneAlert: (
     params: DemoPhoneAlertParams
   ) => Promise<DemoPhoneAlertResult>;
@@ -195,6 +199,7 @@ export function WebSocketProvider({
   const [nowMs, setNowMs] = useState<number>(0);
   const [controlLogs, setControlLogs] = useState<MapEventLogEntry[]>([]);
   const [includeSim, setIncludeSimState] = useState<boolean>(false);
+  const [driverLang, setDriverLangState] = useState<DriverLanguage>("hi");
 
   // Simulator state
   const [simStatus, setSimStatus] = useState<WsConnectionState>("CONNECTING");
@@ -218,18 +223,17 @@ export function WebSocketProvider({
   const controlReadyRef = useRef<boolean>(false);
   const controlAttemptRef = useRef<number>(0);
   const controlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const controlHelloTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const controlHbTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const controlFatalRef = useRef<boolean>(false);
   const bboxRef = useRef<BoundingBox>(DEFAULT_CONTROL_BBOX);
   const includeSimRef = useRef<boolean>(false);
+  const driverLangRef = useRef<DriverLanguage>("hi");
 
   // Refs for role=sim socket
   const simWsRef = useRef<WebSocket | null>(null);
   const simReadyRef = useRef<boolean>(false);
   const simAttemptRef = useRef<number>(0);
   const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const simHelloTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const simFatalRef = useRef<boolean>(false);
   const simAlertListenersRef = useRef<Set<SimAlertsListener>>(new Set());
 
@@ -274,10 +278,6 @@ export function WebSocketProvider({
       clearTimeout(controlTimerRef.current);
       controlTimerRef.current = null;
     }
-    if (controlHelloTimerRef.current) {
-      clearTimeout(controlHelloTimerRef.current);
-      controlHelloTimerRef.current = null;
-    }
     if (controlHbTimerRef.current) {
       clearInterval(controlHbTimerRef.current);
       controlHbTimerRef.current = null;
@@ -302,23 +302,6 @@ export function WebSocketProvider({
     const ws = new WebSocket(url);
     controlWsRef.current = ws;
 
-    ws.onopen = () => {
-      if (controlHelloTimerRef.current) {
-        clearTimeout(controlHelloTimerRef.current);
-      }
-      controlHelloTimerRef.current = setTimeout(() => {
-        controlHelloTimerRef.current = null;
-        if (
-          !unmountedRef.current &&
-          controlWsRef.current === ws &&
-          !controlReadyRef.current &&
-          ws.readyState === WebSocket.OPEN
-        ) {
-          ws.send(JSON.stringify({ type: "hello" }));
-        }
-      }, 1500);
-    };
-
     ws.onmessage = (event) => {
       if (unmountedRef.current || controlWsRef.current !== ws) return;
       let parsed: unknown;
@@ -329,10 +312,6 @@ export function WebSocketProvider({
       }
 
       if (isConnectedFrame(parsed)) {
-        if (controlHelloTimerRef.current) {
-          clearTimeout(controlHelloTimerRef.current);
-          controlHelloTimerRef.current = null;
-        }
         controlReadyRef.current = true;
         controlAttemptRef.current = 0;
         setControlError(null);
@@ -374,18 +353,13 @@ export function WebSocketProvider({
       }
 
       if (isErrorFrame(parsed)) {
-        const retrySuffix =
-          parsed.code === "RATE_LIMITED" &&
-          typeof parsed.retryAfterMs === "number"
-            ? ` (retry in ${Math.ceil(parsed.retryAfterMs / 1000)}s)`
-            : "";
-        setControlError(`${parsed.code}: ${parsed.message}${retrySuffix}`);
+        setControlError(`${parsed.code}: ${parsed.message}`);
         appendControlLog({
           id: `ctrl-err-${Date.now()}`,
           direction: "SYSTEM",
           eventType: "error",
           title: parsed.code,
-          summary: `${parsed.message}${retrySuffix}`,
+          summary: parsed.message,
           timestamp: Date.now(),
         });
       }
@@ -395,10 +369,6 @@ export function WebSocketProvider({
       if (unmountedRef.current || controlWsRef.current !== ws) return;
       controlWsRef.current = null;
       controlReadyRef.current = false;
-      if (controlHelloTimerRef.current) {
-        clearTimeout(controlHelloTimerRef.current);
-        controlHelloTimerRef.current = null;
-      }
       if (controlHbTimerRef.current) {
         clearInterval(controlHbTimerRef.current);
         controlHbTimerRef.current = null;
@@ -435,10 +405,6 @@ export function WebSocketProvider({
       clearTimeout(simTimerRef.current);
       simTimerRef.current = null;
     }
-    if (simHelloTimerRef.current) {
-      clearTimeout(simHelloTimerRef.current);
-      simHelloTimerRef.current = null;
-    }
     if (simWsRef.current) {
       const old = simWsRef.current;
       simWsRef.current = null;
@@ -457,23 +423,6 @@ export function WebSocketProvider({
     const ws = new WebSocket(url);
     simWsRef.current = ws;
 
-    ws.onopen = () => {
-      if (simHelloTimerRef.current) {
-        clearTimeout(simHelloTimerRef.current);
-      }
-      simHelloTimerRef.current = setTimeout(() => {
-        simHelloTimerRef.current = null;
-        if (
-          !unmountedRef.current &&
-          simWsRef.current === ws &&
-          !simReadyRef.current &&
-          ws.readyState === WebSocket.OPEN
-        ) {
-          ws.send(JSON.stringify({ type: "hello" }));
-        }
-      }, 1500);
-    };
-
     ws.onmessage = (event) => {
       if (unmountedRef.current || simWsRef.current !== ws) return;
       let parsed: unknown;
@@ -484,11 +433,15 @@ export function WebSocketProvider({
       }
 
       if (isConnectedFrame(parsed)) {
-        if (simHelloTimerRef.current) {
-          clearTimeout(simHelloTimerRef.current);
-          simHelloTimerRef.current = null;
-        }
         simReadyRef.current = true;
+        if (driverLangRef.current !== "hi") {
+          // A reconnect starts at the default, so restate the choice.
+          try {
+            ws.send(JSON.stringify({ type: "setLang", lang: driverLangRef.current }));
+          } catch {
+            // Nothing to do; the UI still shows the chosen language.
+          }
+        }
         simAttemptRef.current = 0;
         setSimError(null);
         setSimStatus("CONNECTED");
@@ -517,17 +470,12 @@ export function WebSocketProvider({
       }
 
       if (isErrorFrame(parsed)) {
-        const retrySuffix =
-          parsed.code === "RATE_LIMITED" &&
-          typeof parsed.retryAfterMs === "number"
-            ? ` (retry in ${Math.ceil(parsed.retryAfterMs / 1000)}s)`
-            : "";
-        setSimError(`${parsed.code}: ${parsed.message}${retrySuffix}`);
+        setSimError(`${parsed.code}: ${parsed.message}`);
         appendSimLog({
           id: `sim-err-${Date.now()}`,
           timestamp: Date.now(),
           title: parsed.code,
-          summary: `${parsed.message}${retrySuffix}`,
+          summary: parsed.message,
           urgency: "warning",
         });
       }
@@ -537,10 +485,6 @@ export function WebSocketProvider({
       if (unmountedRef.current || simWsRef.current !== ws) return;
       simWsRef.current = null;
       simReadyRef.current = false;
-      if (simHelloTimerRef.current) {
-        clearTimeout(simHelloTimerRef.current);
-        simHelloTimerRef.current = null;
-      }
 
       if (event.code === 4400) {
         simFatalRef.current = true;
@@ -574,10 +518,8 @@ export function WebSocketProvider({
     return () => {
       unmountedRef.current = true;
       if (controlTimerRef.current) clearTimeout(controlTimerRef.current);
-      if (controlHelloTimerRef.current) clearTimeout(controlHelloTimerRef.current);
       if (controlHbTimerRef.current) clearInterval(controlHbTimerRef.current);
       if (simTimerRef.current) clearTimeout(simTimerRef.current);
-      if (simHelloTimerRef.current) clearTimeout(simHelloTimerRef.current);
       controlWsRef.current?.close(1000);
       simWsRef.current?.close(1000);
       controlWsRef.current = null;
@@ -601,6 +543,21 @@ export function WebSocketProvider({
     },
     [sendControlSubscribe]
   );
+
+  // The backend holds the language per connection and resolves clipUrl and
+  // wording from it, so switching is one frame rather than a reconnect.
+  const setDriverLang = useCallback((next: DriverLanguage) => {
+    driverLangRef.current = next;
+    setDriverLangState(next);
+    const ws = simWsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN && simReadyRef.current) {
+      try {
+        ws.send(JSON.stringify({ type: "setLang", lang: next }));
+      } catch {
+        // Socket closing; the next connect carries the language instead.
+      }
+    }
+  }, []);
 
   const reconnectControl = useCallback(() => {
     controlFatalRef.current = false;
@@ -736,7 +693,9 @@ export function WebSocketProvider({
           baseUrl: SHARED_WSS_URL,
           sid: generateUuidV4(),
           role: "driver",
-          lang: "hi",
+          // The demo phone is a driver like any other: it hears what the
+          // chosen language says, not Hindi regardless.
+          lang: driverLangRef.current,
         });
 
         try {
@@ -889,7 +848,10 @@ export function WebSocketProvider({
     playClipAudio(clipKey, {
       muted: audioMutedRef.current,
       withSynthTone: true,
+      // The backend resolved this for the chosen language; `lang` only covers
+      // the fallback paths that never reach the server.
       clipUrl,
+      lang: driverLangRef.current,
     });
   }, []);
 
@@ -951,6 +913,8 @@ export function WebSocketProvider({
       controlLogs,
       includeSim,
       setIncludeSim,
+      driverLang,
+      setDriverLang,
       updateBbox,
       reconnectControl,
       simStatus,
@@ -976,6 +940,8 @@ export function WebSocketProvider({
       fleet,
       fleetAgeSec,
       includeSim,
+      driverLang,
+      setDriverLang,
       lastFleetReceivedAt,
       lastServerLatencyMs,
       playClip,
