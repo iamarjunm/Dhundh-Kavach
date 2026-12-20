@@ -492,7 +492,9 @@ function ensureCorridorLayers(
   if (!map.getSource("dk-fog-zones")) {
     map.addSource("dk-fog-zones", {
       type: "geojson",
-      data: buildFogZonesGeoJson(),
+      // Empty until the first fleet frame brings real readings. Drawing
+      // nothing is the honest state for a corridor we have not observed yet.
+      data: buildFogZonesGeoJson([]),
     });
     map.addLayer({
       id: "dk-fog-circles",
@@ -1518,6 +1520,23 @@ export function LiveMapView({
       // Map style may not be ready yet; mountLayers will apply latest themeModeRef
     }
   }, [mode]);
+
+  // Real visibility readings, refreshed with every fleet frame. A cell the
+  // backend reports as clear produces no feature, so an unfogged corridor
+  // correctly shows nothing rather than a decorative patch.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    try {
+      const source = map.getSource("dk-fog-zones") as
+        | maplibregl.GeoJSONSource
+        | undefined;
+      if (!source?.setData) return;
+      source.setData(buildFogZonesGeoJson(activeFleet?.fog ?? []));
+    } catch {
+      // Style not ready yet; mountLayers seeds the source on load.
+    }
+  }, [activeFleet]);
 
   // Toggle Fog Visibility layer inside MapLibre GL
   useEffect(() => {

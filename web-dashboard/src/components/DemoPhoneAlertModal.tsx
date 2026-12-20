@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   type DistanceBucket,
+  type DriverLanguage,
   type HazardKind,
   type ManualKind,
   getClipCaption,
@@ -30,7 +31,9 @@ export interface DemoPhoneAlertModalProps {
   onClose: () => void;
   liveVehicleCount: number;
   onSend: (params: DemoPhoneAlertParams) => Promise<DemoPhoneAlertResult>;
-  onPreviewClip?: (clipKey: string) => void;
+  onPreviewClip?: (clipKey: string, clipUrl?: string) => void;
+  /** Language the alert is spoken and written in. */
+  driverLang?: DriverLanguage;
 }
 
 interface HazardOption {
@@ -153,6 +156,7 @@ export default function DemoPhoneAlertModal({
   liveVehicleCount,
   onSend,
   onPreviewClip,
+  driverLang = "hi",
 }: DemoPhoneAlertModalProps) {
   const [selectedId, setSelectedId] = useState<string>("brake");
   const [distanceM, setDistanceM] = useState<DistanceBucket>(300);
@@ -390,10 +394,7 @@ export default function DemoPhoneAlertModal({
             </div>
 
             <p className="mt-2.5 text-[15px] font-semibold leading-relaxed text-slate-900 dark:text-slate-50">
-              “{caption.hi}”
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-              {caption.en}
+              “{driverLang === "en" ? caption.en : caption.hi}”
             </p>
           </div>
 

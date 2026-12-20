@@ -271,6 +271,8 @@ export function HighwaySimulator({
   onSubscribeSimAlerts,
   onPlayClip,
   onReconnect,
+  driverLang = "hi",
+  onDriverLangChange,
   className,
 }: HighwaySimulatorProps) {
   const endpoint = wssUrl || WSS_URL;
@@ -311,6 +313,7 @@ export function HighwaySimulator({
   const pendingHazardsRef = useRef<SimHazardInput[]>([]);
   const onSimAlertsReceivedRef = useRef(onSimAlertsReceived);
   const onPlayClipRef = useRef(onPlayClip);
+  const driverLangRef = useRef(driverLang);
   const onSendSimTickRef = useRef(onSendSimTick);
   const lastPlayedKeyRef = useRef<string | null>(null);
   const wsStatusRef = useRef<WsConnectionState>(wsStatus);
@@ -326,6 +329,10 @@ export function HighwaySimulator({
   useEffect(() => {
     onPlayClipRef.current = onPlayClip;
   }, [onPlayClip]);
+
+  useEffect(() => {
+    driverLangRef.current = driverLang;
+  }, [driverLang]);
 
   useEffect(() => {
     onSendSimTickRef.current = onSendSimTick;
@@ -351,23 +358,42 @@ export function HighwaySimulator({
     }
   }, []);
 
-  const triggerClipCue = useCallback(
-    (clipKey: string, dedupeKey?: string, clipUrl?: string) => {
-      if (dedupeKey && lastPlayedKeyRef.current === dedupeKey) {
-        return;
-      }
-      if (dedupeKey) {
-        lastPlayedKeyRef.current = dedupeKey;
-      }
-      playClipAudio(clipKey, {
-        muted: false,
-        withSynthTone: true,
-        clipUrl,
-        onPlayExternal: onPlayClipRef.current,
-      });
-    },
-    [],
-  );
+  /**
+   * Put the convoy back to cruising without touching the weather.
+   * Every scenario runs from this, because firing a crash into a convoy that
+   * the previous scenario already stopped shows nothing at all.
+   */
+  const resetConvoy = useCallback(() => {
+    clearStage2Timer();
+    clearWaveTimers();
+    stopActiveAlertAudio();
+    lastPlayedKeyRef.current = null;
+    pendingHazardsRef.current = [];
+    const fresh = createInitialVehicles();
+    vehiclesRef.current = fresh;
+    setVehicles(fresh);
+    setActiveBanner(null);
+    setRejectedNotice(null);
+    setWaveState(null);
+    setLocalLatencyMs(null);
+  }, [clearStage2Timer, clearWaveTimers]);
+
+  const triggerClipCue = useCallback((clipKey: string, dedupeKey?: string, clipUrl?: string | null) => {
+    if (dedupeKey && lastPlayedKeyRef.current === dedupeKey) {
+      return;
+    }
+    if (dedupeKey) {
+      lastPlayedKeyRef.current = dedupeKey;
+    }
+    playClipAudio(clipKey, {
+      muted: false,
+      withSynthTone: true,
+      onPlayExternal: onPlayClipRef.current,
+      clipUrl,
+      // Used only when no backend clipUrl came back, e.g. the offline preview.
+      lang: driverLangRef.current,
+    });
+  }, []);
 
   const dispatchSimTick = useCallback((): boolean => {
     const hazardsToSend = pendingHazardsRef.current;
@@ -770,6 +796,8 @@ export function HighwaySimulator({
    * 1.4 s later emits Stage 2 (`gpsConfirmed: true`).
    */
   const handleTriggerSuddenSpeedDrop = useCallback(() => {
+    // Start from cruising, so this scenario is the thing on screen.
+    resetConvoy();
     unlockBrowserAudio();
     clearStage2Timer();
     clearWaveTimers();
@@ -912,6 +940,8 @@ export function HighwaySimulator({
    * unless backend explicitly enables SIM_VISIBLE=true).
    */
   const handleTriggerTestCrash = useCallback(() => {
+    // Start from cruising, so this scenario is the thing on screen.
+    resetConvoy();
     unlockBrowserAudio();
     clearStage2Timer();
     clearWaveTimers();
@@ -995,6 +1025,8 @@ export function HighwaySimulator({
    * Simulates a stalled / stopped vehicle on c01 (`kind: "stopped"`, warning).
    */
   const handleTriggerStoppedVehicle = useCallback(() => {
+    // Start from cruising, so this scenario is the thing on screen.
+    resetConvoy();
     unlockBrowserAudio();
     clearStage2Timer();
     clearWaveTimers();
@@ -1077,6 +1109,8 @@ export function HighwaySimulator({
    * Simulates a manual road-object hazard report from c01 (`gpsConfirmed: false`, advisory).
    */
   const handleTriggerManualHazard = useCallback(() => {
+    // Start from cruising, so this scenario is the thing on screen.
+    resetConvoy();
     unlockBrowserAudio();
     clearStage2Timer();
     clearWaveTimers();
@@ -1158,6 +1192,8 @@ export function HighwaySimulator({
    * Never emits any simTick hazard and never decelerates any vehicle.
    */
   const handlePotholeReject = useCallback(() => {
+    // Start from cruising, so this scenario is the thing on screen.
+    resetConvoy();
     const nowMs = Date.now();
     const message =
       "Pothole jolt rejected (180ms < 400ms min duration) — zero false alarm";
@@ -1168,7 +1204,7 @@ export function HighwaySimulator({
       title: "Pothole rejected",
       summary: "180ms jolt < 400ms min duration — zero false alarm",
     });
-  }, [appendLog]);
+  }, [appendLog, resetConvoy]);
 
   /**
    * Toggles thick fog override (25m visibility) on or off.
@@ -1416,6 +1452,33 @@ export function HighwaySimulator({
             <CloudFog className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Thick Fog (25m)</span>
           </button>
+
+          {/* The backend holds the language per connection and resolves both
+              the clip and the wording from it, so this switches the audio
+              itself rather than just which caption is shown. */}
+          {onDriverLangChange && (
+            <div
+              className="ml-auto inline-flex items-center gap-0.5 rounded-xl border border-slate-300 bg-white p-0.5 shadow-xs dark:border-slate-700 dark:bg-slate-800/80"
+              role="group"
+              aria-label="Alert language"
+            >
+              {(["hi", "en"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  aria-pressed={driverLang === code}
+                  onClick={() => onDriverLangChange(code)}
+                  className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition active:scale-[0.98] ${
+                    driverLang === code
+                      ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
+                      : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700/60"
+                  }`}
+                >
+                  {code === "hi" ? "हिंदी" : "English"}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </header>
 
@@ -1788,11 +1851,11 @@ export function HighwaySimulator({
                   : "Offline preview"}
             </span>
           </div>
+          {/* One line, in the language the driver chose. Showing the other
+              underneath is what a second occupant would read, not the driver,
+              and it is the wording they are not hearing. */}
           <p className="text-base font-bold leading-snug text-slate-900 dark:text-slate-50">
-            {activeCaption.hi}
-          </p>
-          <p className="text-sm text-slate-700 dark:text-slate-300">
-            {activeCaption.en}
+            {driverLang === "en" ? activeCaption.en : activeCaption.hi}
           </p>
         </div>
       )}

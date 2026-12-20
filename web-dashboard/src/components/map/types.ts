@@ -11,6 +11,22 @@ export type TelemetryHealth = "live" | "stale" | "fallback" | "offline";
 
 export type FogDensityLevel = "DENSE" | "MODERATE" | "PATCHY";
 
+/**
+ * One real visibility reading, for one ~1.1 km grid cell, as the backend
+ * observed it. Nothing here is drawn from a static table.
+ */
+export interface FogCell {
+  cell: string;
+  lat: number;
+  lon: number;
+  visibilityM: number | null;
+  category: "very_dense" | "dense" | "moderate" | "shallow" | "mist" | "clear";
+  fog: boolean;
+  risk: number | null;
+  observedAt: string | null;
+  fetchedAt: number;
+}
+
 export interface FogCorridorZone {
   id: string;
   name: string;

@@ -41,6 +41,8 @@ export default function DashboardShell() {
     controlSignalBars,
     controlLogs,
     includeSim,
+    driverLang,
+    setDriverLang,
     setIncludeSim,
     updateBbox,
     reconnectControl,
@@ -262,6 +264,8 @@ export default function DashboardShell() {
             onSubscribeSimAlerts={subscribeSimAlerts}
             onPlayClip={activeTab === "simulator" ? playClip : noopPlayClip}
             onReconnect={reconnectSim}
+            driverLang={driverLang}
+            onDriverLangChange={setDriverLang}
           />
         </div>
       </main>
@@ -272,6 +276,7 @@ export default function DashboardShell() {
         liveVehicleCount={liveVehicleCount}
         onSend={sendDemoPhoneAlert}
         onPreviewClip={playClip}
+        driverLang={driverLang}
       />
     </div>
   );

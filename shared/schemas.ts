@@ -12,6 +12,8 @@
  * - ts, *At, serverTime: epoch milliseconds UTC
  */
 
+import { ALERT_COPY } from "./alertCopy.generated";
+
 export const PROTOCOL_VERSION = 1 as const;
 
 export type ClientRole = "driver" | "control" | "sim";
@@ -316,6 +318,8 @@ export interface FleetVehicle {
   lon: number;
   heading: number | null;
   speed: number;
+  /** True when this is simulated traffic rather than a deployed phone. */
+  sim?: boolean;
 }
 
 export interface FleetHazard {
@@ -329,15 +333,39 @@ export interface FleetHazard {
   manualKind?: ManualKind;
 }
 
+/** One real visibility reading for one ~1.1 km grid cell. */
+export interface FleetFogCell {
+  cell: string;
+  lat: number;
+  lon: number;
+  visibilityM: number | null;
+  category:
+    | "very_dense"
+    | "dense"
+    | "moderate"
+    | "shallow"
+    | "mist"
+    | "clear";
+  fog: boolean;
+  risk: number | null;
+  observedAt: string | null;
+  fetchedAt: number;
+}
+
 export interface FleetFrame {
   type: "fleet";
   ts: number;
   vehicles: FleetVehicle[];
   hazards: FleetHazard[];
+  /** Observed conditions for the viewport. Absent on older servers. */
+  fog?: FleetFogCell[];
   counts: {
     vehicles: number;
     hazards: number;
     alertsLast60s: number;
+    /** Present when the server reports simulated traffic separately. */
+    simulated?: number;
+    fogCells?: number;
   };
 }
 
@@ -396,22 +424,6 @@ export const MANUAL_KIND_LABELS: Record<
   fog: { title: "Very thick fog", clipFamily: "none" },
 };
 
-const DISTANCE_PHRASES: Record<DistanceBucket, { hi: string; en: string }> = {
-  1000: { hi: "१ किलोमीटर पर", en: "one kilometre ahead" },
-  900: { hi: "९०० मीटर पर", en: "nine hundred metres ahead" },
-  800: { hi: "८०० मीटर पर", en: "eight hundred metres ahead" },
-  700: { hi: "७०० मीटर पर", en: "seven hundred metres ahead" },
-  600: { hi: "६०० मीटर पर", en: "six hundred metres ahead" },
-  500: { hi: "५०० मीटर पर", en: "five hundred metres ahead" },
-  400: { hi: "४०० मीटर पर", en: "four hundred metres ahead" },
-  300: { hi: "३०० मीटर पर", en: "three hundred metres ahead" },
-  250: { hi: "२५० मीटर पर", en: "two hundred fifty metres ahead" },
-  200: { hi: "२०० मीटर पर", en: "two hundred metres ahead" },
-  150: { hi: "बहुत पास (१५० मी)", en: "very close (150m)" },
-  100: { hi: "बहुत पास (१०० मी)", en: "very close (100m)" },
-  50: { hi: "तुरंत सामने (५० मी)", en: "immediately ahead (50m)" },
-};
-
 /**
  * Returns the nearest Protocol v1.2 distance bucket (13 buckets: 50m..1000m).
  */
@@ -437,68 +449,26 @@ export function formatCellId(lat: number, lon: number): string {
 }
 
 /**
- * Resolves the exact calm Protocol v1.2 Hindi & English caption for a clipKey.
- * Deliberately never uses "brake" or "stop". Supports all 13 distance buckets.
+ * The caption for a clip, in both languages.
+ *
+ * This used to be derived from a five-bucket distance table kept here by hand,
+ * which drifted from the thirteen the backend actually uses: a 48 m alert was
+ * captioned "five hundred metres" while the audio said "fifty". The table is
+ * now generated from the same source the clips are synthesised from.
+ *
+ * `text` on an alert frame is the authoritative wording for that listener's
+ * language; callers that have it should prefer it over this lookup.
  */
 export function getClipCaption(
   clipKey: string,
   manualKind?: ManualKind
 ): { hi: string; en: string } {
-  const match =
-    /^hz_(brake|crash|stopped|manual)_(50|100|150|200|250|300|400|500|600|700|800|900|1000)$/.exec(
-      clipKey
-    );
-  const bucket: DistanceBucket = match
-    ? (Number(match[2]) as DistanceBucket)
-    : 500;
-  const dist = DISTANCE_PHRASES[bucket] ?? DISTANCE_PHRASES[500];
-  const isClose = bucket <= 150;
-
-  if (clipKey.startsWith("hz_crash_") || manualKind === "accident") {
-    return {
-      hi: isClose
-        ? `दुर्घटना ${dist.hi}, धीरे करें और लेन न बदलें`
-        : `आगे ${dist.hi} दुर्घटना, धीरे करें और लेन न बदलें`,
-      en: `Accident ${dist.en}, slow down and stay in lane`,
-    };
-  }
-
-  if (clipKey.startsWith("hz_stopped_") || manualKind === "stopped") {
-    return {
-      hi: isClose
-        ? `खड़ा वाहन ${dist.hi}, अभी धीमी करें`
-        : `आगे ${dist.hi} खड़ा वाहन, धीरे करें`,
-      en: `Stopped vehicle ${dist.en}, slow down`,
-    };
-  }
-
-  if (clipKey.startsWith("hz_manual_") || manualKind === "object") {
-    return {
-      hi: isClose
-        ? `खतरे की सूचना ${dist.hi}, सावधान रहें`
-        : `आगे ${dist.hi} खतरे की सूचना, सावधान रहें`,
-      en: `Hazard reported ${dist.en}, stay alert`,
-    };
-  }
-
-  if (isClose) {
-    return {
-      hi: `खतरा ${dist.hi}, अभी धीमी करें`,
-      en: `Hazard ${dist.en}, slow down now`,
-    };
-  }
-
-  if (bucket <= 300) {
-    return {
-      hi: `आगे ${dist.hi} खतरा, गति धीमी करें`,
-      en: `Hazard ${dist.en}, reduce speed`,
-    };
-  }
-
-  return {
-    hi: `आगे ${dist.hi} खतरा, धीरे करें`,
-    en: `Hazard ${dist.en}, slow down`,
-  };
+  const copy = ALERT_COPY[clipKey];
+  if (copy) return copy;
+  // An unknown key means a clip this build does not know about. Say something
+  // true and non-specific rather than inventing a distance.
+  void manualKind;
+  return ALERT_COPY.hz_generic ?? { hi: "आगे खतरा, सावधान रहें", en: "Hazard ahead, stay alert" };
 }
 
 export function msToKmh(speedMs: number): number {
