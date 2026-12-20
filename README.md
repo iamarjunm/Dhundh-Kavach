@@ -9,6 +9,14 @@ One repository: the AWS backend, the driver app, and the control room.
 
 ---
 
+
+<p align="center">
+  <a href="docs/media/demo.mp4"><img src="docs/media/simulator.jpg" width="820" alt="Dhundh Kavach control room simulator"></a>
+</p>
+<p align="center"><strong><a href="docs/media/demo.mp4">▶ Watch the 60-second demo</a></strong> &nbsp;·&nbsp; <a href="https://dhundh-kavach.vercel.app">Live control room</a></p>
+
+![AWS architecture](docs/media/architecture.png)
+
 ## Repository layout
 
 ```text
@@ -52,6 +60,15 @@ write, so the warning goes out while the write is still in flight.
 
 A cold Lambda costs 300-800 ms, far more than any network tuning wins back, so a
 scheduled ping keeps the container warm.
+
+### Seen end to end
+
+![Highway simulator](docs/media/simulator.jpg)
+
+Five cars on the Yamuna Expressway. `c01` crashes; `c03`, `c04` and `c05` are
+warned and `c02`, ahead of it, is deliberately left alone. Backend decision
+time is on screen — single-digit milliseconds — and the spoken line is the one
+the clip was synthesised from.
 
 ## Safety rules in the code
 
@@ -185,12 +202,27 @@ flowchart LR
 
 The mobile app is **production-only** — zero simulation buttons, virtual speed controls, or demo triggers.
 
+<p align="center">
+  <img src="docs/media/app-onboarding.jpeg" width="240" alt="Onboarding">
+  <img src="docs/media/app-languages.jpeg" width="240" alt="Language selection">
+  <img src="docs/media/app-ready.jpeg" width="240" alt="Fog Shield ready">
+</p>
+<p align="center"><em>Anonymous by design — no account. App text and spoken alerts are chosen separately, because the driver reading the screen and the driver hearing the warning are not always the same person.</em></p>
+
 ### Onboarding & Settings
 - **2-step zero-scroll `OnboardingScreen`**: Step 1 (logo, headline, 3 feature highlights, `Next`) → Step 2 (independent **App Text** & **Voice Alerts** language pickers persisted in `AsyncStorage`, `Back`, `Get Started`).
 - **Icon-only top bar** (`DriverHUD.tsx`): logo + connection dot on the left; Mute, Light/Dark theme toggle (Light default), and Settings gear icons on the right.
 - **Slide-up `SettingsModal.tsx`**: Appearance, App Text Language, Voice Alert Language, **Vehicle Class** (`Car` / `Truck` / `Bus` / `Moto`), Alert Sound switch, Replay Welcome Guide, Background Service status, 4-bar GPS signal readout, and active WebSocket endpoint readout.
 
 ### Single-Screen Cockpit & Hybrid Road-Ahead Map
+
+<p align="center">
+  <img src="docs/media/app-driving.jpeg" width="240" alt="Driver HUD">
+  <img src="docs/media/app-road-ahead-corridor.jpeg" width="240" alt="Road Ahead on the corridor">
+  <img src="docs/media/app-road-ahead-rings.jpeg" width="240" alt="Road Ahead range rings">
+</p>
+<p align="center"><em>Live speed, heading and GPS accuracy while driving. Road Ahead draws Amazon Location tiles with hazards and range bands — positions are rounded and carry no identity, and another vehicle's coordinates never reach a phone.</em></p>
+
 - **Zero-scroll layout**: header, status/fallback banner, speedometer, 2-column telemetry cards, 2×2 manual hazard tiles (`Accident`, `Stopped Vehicle`, `Road Object`, `Thick Fog`), and `Stop Driving` all fit on one phone screen.
 - **Alert Banner**: displays `distanceM`, calm Hindi/English caption (all 13 buckets), and stopping-physics chips (`Ease to X km/h`, `Xs`, `Curve ahead` / `Curve · No Braking Reserve`).
 - **Vehicles Ahead Card → Hybrid Map (`RoadAheadModal.tsx`)**: shows `Nearest vehicle Xm` (or nearest hazard / road clear). Tapping opens a real **MapLibre GL** map inside `react-native-webview`:
@@ -212,6 +244,13 @@ Built with **Next.js App Router**, **Tailwind CSS v4**, **`lucide-react`**, and 
 - **Sound On / Muted**, **Light / Dark Theme**, and **4-bar `<SignalStrengthBars />`** link pill (`Live · control` / `Stale · control` / `Live · sim` / `Reconnecting` / `Error` / `Offline` + `Retry`).
 
 ### Tab 1: Full-Screen Live Map (`LiveMapView.tsx` — `role=control`)
+
+![Live control room](docs/media/control-room.jpg)
+
+*The corridor on Amazon Location vector tiles, served through our own proxy so
+no map API key ships in the client. Vehicles are anonymous; fog shading comes
+from observed visibility, not a static table.*
+
 - **Edge-to-Edge Proxied Map**: MapLibre GL JS loads `NEXT_PUBLIC_MAP_STYLE_URL` (proxied `/map/style`, **no API key and no Cognito**; falls back to Light/Dark vector corridor map). Always displays **`© OpenStreetMap contributors · Amazon Location Service`** attribution. Supports `ResizeObserver`, native **Fullscreen**, **Fog Overlay**, **Reset View**, and smart camera auto-focus on live deployed phones when `Include Sim` is off.
 - **Floating Left Drawer (Corridor Feed)**: collapsible panel with **`Include Sim`** toggle (default `false`), Active Alerts & Hazards, and anonymous vehicles (`#1`, `#2`, km/h — zero `sid`s).
 - **Floating Right Drawer (Activity Log)**: collapsible human-readable log + bottom-center inspectors + bottom-right **Telemetry Freshness & 4-Bar Signal Pill**.
