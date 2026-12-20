@@ -33,6 +33,7 @@ import {
   type CheckId,
   type CheckStatus,
   type DiagnosticCheckResult,
+  type DiagnosticErrorType,
   type DiagnosticIssue,
   type DiagnosticLogEntry,
   type LogLevel,
@@ -126,6 +127,25 @@ function metricToneClass(tone?: "default" | "ok" | "warn" | "fail"): string {
       return "text-rose-700 dark:text-rose-300";
     default:
       return "text-slate-900 dark:text-slate-100";
+  }
+}
+
+function errorTypeBadgeClass(errorType: DiagnosticErrorType): string {
+  switch (errorType) {
+    case "CORS":
+      return "bg-rose-700 text-white dark:bg-rose-500 dark:text-slate-950";
+    case "MAP_RUNTIME":
+    case "WEBGL":
+      return "bg-fuchsia-700 text-white dark:bg-fuchsia-400 dark:text-slate-950";
+    case "HTTP":
+    case "NETWORK":
+      return "bg-orange-600 text-white dark:bg-orange-400 dark:text-slate-950";
+    case "WS":
+      return "bg-indigo-600 text-white dark:bg-indigo-400 dark:text-slate-950";
+    case "CONFIG":
+      return "bg-amber-600 text-white dark:bg-amber-400 dark:text-slate-950";
+    case "AUDIO":
+      return "bg-sky-700 text-white dark:bg-sky-400 dark:text-slate-950";
   }
 }
 
@@ -255,6 +275,11 @@ export default function HealthDiagnosticsView() {
       a.severity === b.severity ? 0 : a.severity === "fail" ? -1 : 1
     );
   }, [checkList]);
+
+  const corsErrorCount = useMemo(
+    () => allIssues.filter((i) => i.errorType === "CORS").length,
+    [allIssues]
+  );
 
   const overallStatus: CheckStatus = isRunningAll
     ? "running"
@@ -450,13 +475,23 @@ export default function HealthDiagnosticsView() {
                         : "Issues Detected — Action Required"}
                 </h2>
               </div>
-              <p className="text-xs font-medium opacity-85">
-                {counts.pass} Passed · {counts.warn} Warnings · {counts.fail}{" "}
-                Failed
-                {counts.running > 0 ? ` · ${counts.running} Running` : ""}
-                {lastRunAt
-                  ? ` · Last checked ${formatTimeMs(lastRunAt)}`
-                  : ""}
+              <p className="flex flex-wrap items-center gap-2 text-xs font-medium opacity-85">
+                <span>
+                  {counts.pass} Passed · {counts.warn} Warnings · {counts.fail}{" "}
+                  Failed
+                  {counts.running > 0 ? ` · ${counts.running} Running` : ""}
+                  {lastRunAt
+                    ? ` · Last checked ${formatTimeMs(lastRunAt)}`
+                    : ""}
+                </span>
+                {corsErrorCount > 0 && (
+                  <span className="rounded-full bg-rose-700 px-2 py-0.5 font-mono text-[10px] font-bold uppercase text-white dark:bg-rose-500 dark:text-slate-950">
+                    {corsErrorCount} CORS Error{corsErrorCount === 1 ? "" : "s"}
+                  </span>
+                )}
+                <span className="opacity-70">
+                  · Includes CORS, asset &amp; live MapLibre runtime checks
+                </span>
               </p>
             </div>
 
@@ -527,6 +562,13 @@ export default function HealthDiagnosticsView() {
                     >
                       {issue.severity === "fail" ? "Error" : "Warn"}
                     </span>
+                    {issue.errorType && (
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${errorTypeBadgeClass(issue.errorType)}`}
+                      >
+                        {issue.errorType}
+                      </span>
+                    )}
                     <span className="rounded border border-slate-300/70 bg-white/70 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
                       {issue.checkId}
                     </span>
@@ -534,6 +576,11 @@ export default function HealthDiagnosticsView() {
                       {issue.title}
                     </span>
                   </div>
+                  {issue.url && (
+                    <code className="mt-1.5 block break-all rounded-md border border-slate-200/80 bg-white/80 px-2 py-1 font-mono text-[10px] text-slate-700 dark:border-slate-700/80 dark:bg-slate-950/70 dark:text-slate-300">
+                      {issue.url}
+                    </code>
+                  )}
                   <p className="mt-1 text-slate-700 dark:text-slate-300">
                     <span className="font-semibold">Cause:</span> {issue.cause}
                   </p>
@@ -624,7 +671,21 @@ export default function HealthDiagnosticsView() {
                             : "border-amber-200 bg-amber-50/70 text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/20 dark:text-amber-200"
                         }`}
                       >
-                        <div className="font-bold">{issue.title}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                          {issue.errorType && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase ${errorTypeBadgeClass(issue.errorType)}`}
+                            >
+                              {issue.errorType}
+                            </span>
+                          )}
+                          <span>{issue.title}</span>
+                        </div>
+                        {issue.url && (
+                          <code className="mt-1 block break-all rounded bg-white/70 px-1.5 py-0.5 font-mono text-[10px] text-slate-700 dark:bg-slate-950/70 dark:text-slate-300">
+                            {issue.url}
+                          </code>
+                        )}
                         <div className="mt-0.5 opacity-90">{issue.fix}</div>
                       </div>
                     ))}

@@ -1,5 +1,6 @@
 "use client";
 
+import maplibregl from "maplibre-gl";
 import {
   DEFAULT_SERVER_CONFIG,
   PROTOCOL_VERSION,
@@ -16,6 +17,8 @@ import {
   AMAZON_LOCATION_API_KEY,
   AMAZON_LOCATION_MAP_NAME,
   AMAZON_LOCATION_REGION,
+  CORRIDOR_CENTER,
+  CORRIDOR_DEFAULT_ZOOM,
   DEFAULT_CONTROL_BBOX,
   HAS_EXPLICIT_MAP_STYLE_URL,
   HAS_EXPLICIT_REST_BASE_URL,
@@ -39,6 +42,16 @@ export type CheckStatus = "idle" | "running" | "pass" | "warn" | "fail";
 
 export type LogLevel = "info" | "ok" | "warn" | "error";
 
+export type DiagnosticErrorType =
+  | "CORS"
+  | "NETWORK"
+  | "HTTP"
+  | "WS"
+  | "CONFIG"
+  | "MAP_RUNTIME"
+  | "WEBGL"
+  | "AUDIO";
+
 export interface DiagnosticLogEntry {
   id: string;
   timestamp: number;
@@ -52,6 +65,8 @@ export interface DiagnosticLogEntry {
 export interface DiagnosticIssue {
   checkId: CheckId;
   severity: "warn" | "fail";
+  errorType?: DiagnosticErrorType;
+  url?: string;
   title: string;
   cause: string;
   fix: string;
@@ -92,27 +107,33 @@ export const CHECK_ORDER: CheckId[] = [
 ];
 
 const FETCH_TIMEOUT_MS = 8_000;
+const NO_CORS_PROBE_TIMEOUT_MS = 3_000;
 const WS_HELLO_NUDGE_MS = 1_500;
 const WS_CONTROL_TIMEOUT_MS = 10_000;
 const WS_FLEET_WAIT_MS = 4_000;
 const WS_DRIVER_TIMEOUT_MS = 10_000;
 const WS_SIM_TIMEOUT_MS = 8_000;
+const MAPLIBRE_IDLE_TIMEOUT_MS = 6_000;
+const MAPLIBRE_POST_LOAD_WAIT_MS = 1_500;
 const SAMPLE_TILE_COORDS = { z: 11, x: 1464, y: 855 } as const;
 
-const CHECK_META: Record<CheckId, { title: string; subtitle: string; scope: string }> = {
+const CHECK_META: Record<
+  CheckId,
+  { title: string; subtitle: string; scope: string }
+> = {
   env: {
     title: "Environment & Browser Config",
     subtitle: "Endpoints, AWS region, protocol flags, and network state",
     scope: "ENV",
   },
   rest: {
-    title: "REST API & Redis",
-    subtitle: "Read-only checks against /health, /config, and /fog",
+    title: "REST API, Redis & CORS",
+    subtitle: "Strict CORS-aware checks against /health, /config, and /fog",
     scope: "REST",
   },
   map: {
-    title: "Map Proxy & WebGL",
-    subtitle: "Amazon Location Service style, vector tile, sprite, and GPU context",
+    title: "Map Proxy, Assets & MapLibre Runtime",
+    subtitle: "Style, tile, all sprites (.json/@2x/.png), glyphs, CORS & live load",
     scope: "MAP",
   },
   ws_control: {
@@ -122,7 +143,8 @@ const CHECK_META: Record<CheckId, { title: string; subtitle: string; scope: stri
   },
   ws_driver: {
     title: "WebSocket · driver",
-    subtitle: "Read-only handshake, getConfig, and in-place setLang (no ping/hazard)",
+    subtitle:
+      "Read-only handshake, getConfig, and in-place setLang (no ping/hazard)",
     scope: "WS:DRIVER",
   },
   ws_sim: {
@@ -168,8 +190,10 @@ function isAwsExecuteApiUrl(url: string): boolean {
 }
 
 function isLocalhostUrl(url: string): boolean {
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url) ||
-    /^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url);
+  return (
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url) ||
+    /^wss?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url)
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -184,10 +208,20 @@ function formatByteSize(bytes: number): string {
 
 function maskUrlHost(url: string): string {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(url, typeof window !== "undefined" ? window.location.origin : undefined);
     return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
   } catch {
     return url;
+  }
+}
+
+function isCrossOriginUrl(url: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const resolved = new URL(url, window.location.origin);
+    return resolved.origin !== window.location.origin;
+  } catch {
+    return false;
   }
 }
 
@@ -197,39 +231,131 @@ function deriveOverallStatus(issues: DiagnosticIssue[]): CheckStatus {
   return "pass";
 }
 
-async function fetchWithTimeout(
+function buildSpriteUrl(spriteBase: string, suffix: string): string {
+  const qIndex = spriteBase.indexOf("?");
+  if (qIndex === -1) return `${spriteBase}${suffix}`;
+  return `${spriteBase.slice(0, qIndex)}${suffix}${spriteBase.slice(qIndex)}`;
+}
+
+// ---------------------------------------------------------------------------
+// CORS-aware fetch helper (distinguishes CORS block vs network/DNS/timeout)
+// ---------------------------------------------------------------------------
+
+type CorsFetchOutcome =
+  | {
+      kind: "response";
+      response: Response;
+      status: number;
+      ok: boolean;
+      latencyMs: number;
+      acao: string | null;
+      contentType: string;
+      isCrossOrigin: boolean;
+    }
+  | {
+      kind: "cors" | "timeout" | "network";
+      message: string;
+      latencyMs: number;
+      isCrossOrigin: boolean;
+    };
+
+async function corsAwareFetch(
   url: string,
   timeoutMs = FETCH_TIMEOUT_MS
-): Promise<{ response: Response; latencyMs: number }> {
+): Promise<CorsFetchOutcome> {
+  const crossOrigin = isCrossOriginUrl(url);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const start = nowMs();
+
   try {
     const response = await fetch(url, {
       method: "GET",
+      mode: "cors",
       cache: "no-store",
       signal: controller.signal,
     });
-    return { response, latencyMs: elapsedMs(start) };
+    const latencyMs = elapsedMs(start);
+    return {
+      kind: "response",
+      response,
+      status: response.status,
+      ok: response.ok,
+      latencyMs,
+      acao: response.headers.get("access-control-allow-origin"),
+      contentType: response.headers.get("content-type") || "unknown",
+      isCrossOrigin: crossOrigin,
+    };
+  } catch (err) {
+    const latencyMs = elapsedMs(start);
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return {
+        kind: "timeout",
+        message: `Timed out after ${Math.round(timeoutMs / 1000)}s`,
+        latencyMs,
+        isCrossOrigin: crossOrigin,
+      };
+    }
+
+    const isTypeError =
+      err instanceof TypeError ||
+      (err instanceof Error && /failed to fetch|networkerror|load failed/i.test(err.message));
+
+    if (
+      crossOrigin &&
+      isTypeError &&
+      (typeof navigator === "undefined" || navigator.onLine !== false)
+    ) {
+      // Tie-breaker: a no-cors request succeeds with an opaque response if the
+      // server is actually reachable over TCP/TLS, proving the browser blocked
+      // reading the response because of missing CORS headers.
+      const probeController = new AbortController();
+      const probeTimer = setTimeout(
+        () => probeController.abort(),
+        NO_CORS_PROBE_TIMEOUT_MS
+      );
+      try {
+        await fetch(url, {
+          method: "GET",
+          mode: "no-cors",
+          cache: "no-store",
+          signal: probeController.signal,
+        });
+        return {
+          kind: "cors",
+          message:
+            "Blocked by CORS policy — server is reachable, but response is missing Access-Control-Allow-Origin (commonly caused by an unmatched API Gateway 404/403/500 or missing HTTP API CorsConfiguration).",
+          latencyMs,
+          isCrossOrigin: crossOrigin,
+        };
+      } catch {
+        return {
+          kind: "network",
+          message:
+            "Network/DNS/TLS error — server unreachable or blocked before response.",
+          latencyMs,
+          isCrossOrigin: crossOrigin,
+        };
+      } finally {
+        clearTimeout(probeTimer);
+      }
+    }
+
+    return {
+      kind: "network",
+      message: err instanceof Error ? err.message : String(err),
+      latencyMs,
+      isCrossOrigin: crossOrigin,
+    };
   } finally {
     clearTimeout(timer);
   }
 }
 
-function describeFetchError(err: unknown): string {
-  if (err instanceof DOMException && err.name === "AbortError") {
-    return `Timed out after ${FETCH_TIMEOUT_MS / 1000}s`;
-  }
-  if (err instanceof Error) {
-    if (/failed to fetch/i.test(err.message)) {
-      return "Network or CORS error (Failed to fetch)";
-    }
-    return err.message;
-  }
-  return String(err);
-}
-
-function describeWsCloseCode(code: number, reason: string): {
+function describeWsCloseCode(
+  code: number,
+  reason: string
+): {
   cause: string;
   fix: string;
 } {
@@ -247,7 +373,8 @@ function describeWsCloseCode(code: number, reason: string): {
   }
   if (code === 1006) {
     return {
-      cause: "Abnormal socket closure (1006) — usually DNS, TLS, blocked port, offline server, or wrong API Gateway URL/stage.",
+      cause:
+        "Abnormal socket closure (1006) — usually DNS, TLS, blocked port, offline server, or wrong API Gateway URL/stage.",
       fix: "Confirm WSS_URL is running and reachable, includes /v1 for AWS API Gateway, and is not blocked by mixed-content rules.",
     };
   }
@@ -263,7 +390,10 @@ function safeCloseWs(ws: WebSocket | null): void {
   ws.onmessage = null;
   ws.onerror = null;
   ws.onclose = null;
-  if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+  if (
+    ws.readyState === WebSocket.OPEN ||
+    ws.readyState === WebSocket.CONNECTING
+  ) {
     try {
       ws.close(1000);
     } catch {
@@ -281,7 +411,8 @@ export async function runEnvCheck(
 ): Promise<DiagnosticCheckResult> {
   const start = nowMs();
   const issues: DiagnosticIssue[] = [];
-  const origin = typeof window !== "undefined" ? window.location.origin : "SSR";
+  const origin =
+    typeof window !== "undefined" ? window.location.origin : "SSR";
   const isHttpsPage = origin.startsWith("https://");
   const isLocalPage =
     typeof window !== "undefined" &&
@@ -303,6 +434,7 @@ export async function runEnvCheck(
     issues.push({
       checkId: "env",
       severity: "fail",
+      errorType: "NETWORK",
       title: "Browser reports offline",
       cause: "navigator.onLine returned false.",
       fix: "Restore network connectivity and click Run All Checks.",
@@ -314,6 +446,8 @@ export async function runEnvCheck(
       issues.push({
         checkId: "env",
         severity: "fail",
+        errorType: "CONFIG",
+        url: WSS_URL,
         title: "NEXT_PUBLIC_WSS_URL is missing on HTTPS page",
         cause: `Falling back to insecure ${WSS_URL}, which browsers block on ${origin} (mixed content).`,
         fix: "Set NEXT_PUBLIC_WSS_URL=wss://{wsApiId}.execute-api.ap-southeast-2.amazonaws.com/v1 in your host env vars (Vercel/Amplify) or web-dashboard/.env.local and rebuild.",
@@ -322,6 +456,8 @@ export async function runEnvCheck(
       issues.push({
         checkId: "env",
         severity: "warn",
+        errorType: "CONFIG",
+        url: WSS_URL,
         title: "NEXT_PUBLIC_WSS_URL not explicitly set",
         cause: `Using default local mock endpoint (${WSS_URL}).`,
         fix: isLocalPage
@@ -339,6 +475,8 @@ export async function runEnvCheck(
         issues.push({
           checkId: "env",
           severity: "fail",
+          errorType: "CONFIG",
+          url: WSS_URL,
           title: "AWS WebSocket URL is missing stage path (/v1)",
           cause: `${WSS_URL} points to execute-api without a stage suffix.`,
           fix: "Append /v1 (e.g. wss://{wsApiId}.execute-api.ap-southeast-2.amazonaws.com/v1).",
@@ -348,6 +486,8 @@ export async function runEnvCheck(
       issues.push({
         checkId: "env",
         severity: "fail",
+        errorType: "CONFIG",
+        url: WSS_URL,
         title: "WSS_URL is not a valid URL",
         cause: `Unable to parse "${WSS_URL}".`,
         fix: "Provide a valid ws:// or wss:// URL in NEXT_PUBLIC_WSS_URL.",
@@ -357,6 +497,8 @@ export async function runEnvCheck(
     issues.push({
       checkId: "env",
       severity: "fail",
+      errorType: "CONFIG",
+      url: WSS_URL,
       title: "Insecure ws:// endpoint on HTTPS origin",
       cause: `Modern browsers block ws:// connections from ${origin}.`,
       fix: "Use a TLS wss:// endpoint in NEXT_PUBLIC_WSS_URL.",
@@ -367,6 +509,8 @@ export async function runEnvCheck(
     issues.push({
       checkId: "env",
       severity: "fail",
+      errorType: "CONFIG",
+      url: REST_BASE_URL,
       title: "NEXT_PUBLIC_REST_BASE_URL is not set",
       cause: `Auto-deriving REST from AWS WSS targets ${REST_BASE_URL}, but WebSocket API Gateway and HTTP API Gateway have separate API IDs.`,
       fix: "Set NEXT_PUBLIC_REST_BASE_URL=https://{httpApiId}.execute-api.ap-southeast-2.amazonaws.com explicitly and rebuild.",
@@ -377,8 +521,10 @@ export async function runEnvCheck(
     issues.push({
       checkId: "env",
       severity: "warn",
+      errorType: "CONFIG",
       title: "NEXT_PUBLIC_MAP_STYLE_URL is not configured",
-      cause: "Neither a proxied style URL nor an Amazon Location API key is configured; Live Map will fall back to the offline corridor canvas.",
+      cause:
+        "Neither a proxied style URL nor an Amazon Location API key is configured; Live Map will fall back to the offline corridor canvas.",
       fix: "Set NEXT_PUBLIC_MAP_STYLE_URL=https://{httpApiId}.execute-api.ap-southeast-2.amazonaws.com/map/style and rebuild.",
     });
   }
@@ -387,8 +533,10 @@ export async function runEnvCheck(
     issues.push({
       checkId: "env",
       severity: "fail",
+      errorType: "CONFIG",
       title: "Blocked AWS region configured (ap-south-1)",
-      cause: "This AWS account enforces an SCP denying ap-south-1; backend services live in ap-southeast-2.",
+      cause:
+        "This AWS account enforces an SCP denying ap-south-1; backend services live in ap-southeast-2.",
       fix: "Change NEXT_PUBLIC_AMAZON_LOCATION_REGION (and backend URLs) to ap-southeast-2.",
     });
   }
@@ -489,7 +637,7 @@ export async function runEnvCheck(
 }
 
 // ---------------------------------------------------------------------------
-// 2. REST API & Redis Check (/health, /config, /fog)
+// 2. REST API, Redis & CORS Check (/health, /config, /fog)
 // ---------------------------------------------------------------------------
 
 export async function runRestCheck(
@@ -497,7 +645,8 @@ export async function runRestCheck(
 ): Promise<DiagnosticCheckResult> {
   const start = nowMs();
   const issues: DiagnosticIssue[] = [];
-  const isLocalMock = isLocalhostUrl(REST_BASE_URL) && REST_BASE_URL.includes(":8080");
+  const isLocalMock =
+    isLocalhostUrl(REST_BASE_URL) && REST_BASE_URL.includes(":8080");
 
   const healthUrl = `${REST_BASE_URL}/health`;
   const configUrl = `${REST_BASE_URL}/config`;
@@ -509,10 +658,10 @@ export async function runRestCheck(
     message: `Probing REST endpoints on ${REST_BASE_URL} (/health, /config, /fog)`,
   });
 
-  const [healthRes, configRes, fogRes] = await Promise.allSettled([
-    fetchWithTimeout(healthUrl),
-    fetchWithTimeout(configUrl),
-    fetchWithTimeout(fogUrl),
+  const [healthRes, configRes, fogRes] = await Promise.all([
+    corsAwareFetch(healthUrl),
+    corsAwareFetch(configUrl),
+    corsAwareFetch(fogUrl),
   ]);
 
   let redisStatus = "—";
@@ -525,44 +674,62 @@ export async function runRestCheck(
   let voiceSet = "—";
   let fogCells = "—";
   let foggyCells = "—";
+  let corsHeaderLabel = "—";
+  let corsHeaderTone: DiagnosticMetric["tone"] = "default";
 
   const raw: Record<string, unknown> = {
     restBaseUrl: REST_BASE_URL,
   };
 
   // /health
-  if (healthRes.status === "fulfilled") {
-    const { response, latencyMs } = healthRes.value;
+  if (healthRes.kind === "response") {
+    const { response, status, latencyMs, acao, isCrossOrigin } = healthRes;
+    corsHeaderLabel = acao ?? (isCrossOrigin ? "Missing" : "Same-origin");
+    corsHeaderTone = acao ? "ok" : isCrossOrigin ? "fail" : "default";
+
     let body: unknown = null;
     try {
       body = await response.json();
     } catch {
       body = await response.text().catch(() => null);
     }
-    raw.health = { status: response.status, latencyMs, body };
+    raw.health = { status, latencyMs, acao, body };
 
-    if (response.status === 200 && isRecord(body)) {
+    if (status === 200 && isRecord(body)) {
       redisStatus = String(body.redis ?? "unknown");
       redisTone = redisStatus === "up" ? "ok" : "fail";
       if (typeof body.redisMs === "number") redisMs = `${body.redisMs} ms`;
       if (body.version) backendVersion = String(body.version);
       if (body.region) backendRegion = String(body.region);
+      if (redisStatus !== "up") {
+        issues.push({
+          checkId: "rest",
+          severity: "fail",
+          errorType: "HTTP",
+          url: healthUrl,
+          title: `Backend Redis unhealthy (${redisStatus})`,
+          cause: `GET /health returned 200 with redis="${redisStatus}".`,
+          fix: "Verify Redis / ElastiCache connectivity and VPC security groups on the Lambda.",
+        });
+      }
       onLog({
         scope: CHECK_META.rest.scope,
         level: redisStatus === "up" ? "ok" : "error",
-        message: `GET /health → ${response.status} (redis=${redisStatus}${typeof body.redisMs === "number" ? ` ${body.redisMs}ms` : ""})`,
+        message: `GET /health → ${status} (redis=${redisStatus}${typeof body.redisMs === "number" ? ` ${body.redisMs}ms` : ""}, ACAO=${acao ?? "none"})`,
         latencyMs,
         detail: body,
       });
-    } else if (response.status === 503 && isRecord(body)) {
+    } else if (status === 503 && isRecord(body)) {
       redisStatus = String(body.redis ?? "down");
       redisTone = "fail";
       issues.push({
         checkId: "rest",
         severity: "fail",
+        errorType: "HTTP",
+        url: healthUrl,
         title: "Backend Redis is unreachable (503)",
         cause: `GET /health returned 503: ${redisStatus}.`,
-        fix: "Verify Redis / Upstash / ElastiCache connectivity, VPC security groups, and REDIS_URL environment variable on the AWS Lambda.",
+        fix: "Verify Redis / ElastiCache connectivity, VPC security groups, and REDIS_HOST on the AWS Lambda.",
       });
       onLog({
         scope: CHECK_META.rest.scope,
@@ -575,167 +742,206 @@ export async function runRestCheck(
       issues.push({
         checkId: "rest",
         severity: "warn",
+        errorType: "CONFIG",
+        url: healthUrl,
         title: "Local mock server has no AWS REST routes",
-        cause: `GET /health returned HTTP ${response.status} on ${REST_BASE_URL}.`,
+        cause: `GET /health returned HTTP ${status} on ${REST_BASE_URL}.`,
         fix: "Expected when running shared/mock-ws-server.js locally. Set NEXT_PUBLIC_REST_BASE_URL to your AWS HTTP API Gateway URL to test live REST & Redis.",
       });
       onLog({
         scope: CHECK_META.rest.scope,
         level: "warn",
-        message: `GET /health → HTTP ${response.status} (local mock WS server)`,
+        message: `GET /health → HTTP ${status} (local mock WS server)`,
         latencyMs,
       });
     } else {
       issues.push({
         checkId: "rest",
         severity: "fail",
-        title: `GET /health returned HTTP ${response.status}`,
+        errorType: "HTTP",
+        url: healthUrl,
+        title: `GET /health returned HTTP ${status}`,
         cause:
-          response.status === 404
+          status === 404
             ? "Route /health not found — REST base URL may point to the wrong API Gateway ID or missing stage."
-            : `Unexpected status ${response.status} from ${healthUrl}.`,
+            : `Unexpected status ${status} from ${healthUrl}.`,
         fix: "Check NEXT_PUBLIC_REST_BASE_URL matches the deployed HTTP API Gateway URL and verify API Gateway routes in AWS Console.",
       });
       onLog({
         scope: CHECK_META.rest.scope,
         level: "error",
-        message: `GET /health → HTTP ${response.status}`,
+        message: `GET /health → HTTP ${status}`,
         latencyMs,
         detail: body,
       });
     }
   } else {
-    const reason = describeFetchError(healthRes.reason);
-    raw.health = { error: reason };
+    raw.health = { kind: healthRes.kind, error: healthRes.message };
+    if (healthRes.kind === "cors") {
+      corsHeaderLabel = "CORS Blocked";
+      corsHeaderTone = "fail";
+    }
     if (isLocalMock) {
       issues.push({
         checkId: "rest",
         severity: "warn",
+        errorType: "CONFIG",
+        url: healthUrl,
         title: "Local mock WS server does not expose REST /health",
-        cause: `${reason} at ${healthUrl}.`,
+        cause: `${healthRes.message} at ${healthUrl}.`,
         fix: "Expected when using localhost:8080 mock WebSocket server. Configure NEXT_PUBLIC_REST_BASE_URL for live AWS REST checks.",
       });
     } else {
       issues.push({
         checkId: "rest",
         severity: "fail",
-        title: "Cannot reach backend /health",
-        cause: `${reason} while requesting ${healthUrl}.`,
-        fix: "Check NEXT_PUBLIC_REST_BASE_URL (must be the HTTP API Gateway ID, not WebSocket ID), CORS headers (access-control-allow-origin: *), and Lambda availability.",
+        errorType: healthRes.kind === "cors" ? "CORS" : "NETWORK",
+        url: healthUrl,
+        title:
+          healthRes.kind === "cors"
+            ? "GET /health blocked by CORS policy"
+            : "Cannot reach backend /health",
+        cause: `${healthRes.message} (${healthUrl})`,
+        fix:
+          healthRes.kind === "cors"
+            ? "Add HTTP API Gateway CorsConfiguration (AllowOrigins: ['*'], AllowMethods: ['GET','OPTIONS']) and verify /health route returns access-control-allow-origin: *."
+            : "Check NEXT_PUBLIC_REST_BASE_URL (must be the HTTP API Gateway ID, not WebSocket ID), network connectivity, and Lambda availability.",
       });
     }
     onLog({
       scope: CHECK_META.rest.scope,
       level: isLocalMock ? "warn" : "error",
-      message: `GET /health failed: ${reason}`,
+      message: `GET /health [${healthRes.kind.toUpperCase()}]: ${healthRes.message}`,
+      latencyMs: healthRes.latencyMs,
     });
   }
 
   // /config
-  if (configRes.status === "fulfilled") {
-    const { response, latencyMs } = configRes.value;
+  if (configRes.kind === "response") {
+    const { response, status, latencyMs, acao } = configRes;
     let body: unknown = null;
     try {
       body = await response.json();
     } catch {
       body = null;
     }
-    raw.config = { status: response.status, latencyMs, body };
+    raw.config = { status, latencyMs, acao, body };
     if (response.ok && isRecord(body) && isRecord(body.config)) {
       const cfg = body.config;
-      if (typeof cfg.alertRadiusM === "number") alertRadius = `${cfg.alertRadiusM} m`;
+      if (typeof cfg.alertRadiusM === "number")
+        alertRadius = `${cfg.alertRadiusM} m`;
       if (typeof cfg.fogMode === "boolean") fogMode = cfg.fogMode ? "ON" : "OFF";
       if (typeof cfg.voiceSet === "string") voiceSet = cfg.voiceSet;
       onLog({
         scope: CHECK_META.rest.scope,
         level: "ok",
-        message: `GET /config → ${response.status} (alertRadius=${alertRadius}, fogMode=${fogMode}, voiceSet=${voiceSet})`,
+        message: `GET /config → ${status} (alertRadius=${alertRadius}, fogMode=${fogMode}, voiceSet=${voiceSet})`,
         latencyMs,
       });
     } else if (!isLocalMock) {
       issues.push({
         checkId: "rest",
-        severity: "warn",
-        title: `GET /config returned HTTP ${response.status}`,
-        cause: `Server runtime config endpoint did not return valid JSON config.`,
+        severity: "fail",
+        errorType: "HTTP",
+        url: configUrl,
+        title: `GET /config returned HTTP ${status}`,
+        cause: "Server runtime config endpoint did not return valid JSON config.",
         fix: "Verify HTTP API Gateway forwards GET /config to httpHandler in backend/src/http.mjs.",
       });
       onLog({
         scope: CHECK_META.rest.scope,
-        level: "warn",
-        message: `GET /config → HTTP ${response.status}`,
+        level: "error",
+        message: `GET /config → HTTP ${status}`,
         latencyMs,
       });
     }
   } else {
-    const reason = describeFetchError(configRes.reason);
-    raw.config = { error: reason };
+    raw.config = { kind: configRes.kind, error: configRes.message };
     if (!isLocalMock) {
       issues.push({
         checkId: "rest",
-        severity: "warn",
-        title: "GET /config unreachable",
-        cause: reason,
-        fix: "Confirm /config route and CORS configuration on the HTTP API Gateway.",
+        severity: "fail",
+        errorType: configRes.kind === "cors" ? "CORS" : "NETWORK",
+        url: configUrl,
+        title:
+          configRes.kind === "cors"
+            ? "GET /config blocked by CORS policy"
+            : "GET /config unreachable",
+        cause: configRes.message,
+        fix:
+          configRes.kind === "cors"
+            ? "Confirm /config exists on the HTTP API Gateway and returns Access-Control-Allow-Origin."
+            : "Confirm /config route and network reachability on the HTTP API Gateway.",
       });
     }
     onLog({
       scope: CHECK_META.rest.scope,
-      level: "warn",
-      message: `GET /config failed: ${reason}`,
+      level: isLocalMock ? "warn" : "error",
+      message: `GET /config [${configRes.kind.toUpperCase()}]: ${configRes.message}`,
+      latencyMs: configRes.latencyMs,
     });
   }
 
   // /fog
-  if (fogRes.status === "fulfilled") {
-    const { response, latencyMs } = fogRes.value;
+  if (fogRes.kind === "response") {
+    const { response, status, latencyMs, acao } = fogRes;
     let body: unknown = null;
     try {
       body = await response.json();
     } catch {
       body = null;
     }
-    raw.fog = { status: response.status, latencyMs, body };
+    raw.fog = { status, latencyMs, acao, body };
     if (response.ok && isRecord(body)) {
       if (typeof body.cells === "number") fogCells = String(body.cells);
       if (typeof body.foggy === "number") foggyCells = String(body.foggy);
       onLog({
         scope: CHECK_META.rest.scope,
         level: "ok",
-        message: `GET /fog → ${response.status} (cells=${fogCells}, foggy=${foggyCells})`,
+        message: `GET /fog → ${status} (cells=${fogCells}, foggy=${foggyCells})`,
         latencyMs,
       });
     } else if (!isLocalMock) {
       issues.push({
         checkId: "rest",
-        severity: "warn",
-        title: `GET /fog returned HTTP ${response.status}`,
+        severity: "fail",
+        errorType: "HTTP",
+        url: fogUrl,
+        title: `GET /fog returned HTTP ${status}`,
         cause: "Weather/fog layer endpoint did not respond with 200 OK.",
         fix: "Check CloudWatch logs for GET /fog and Redis activeCells access.",
       });
       onLog({
         scope: CHECK_META.rest.scope,
-        level: "warn",
-        message: `GET /fog → HTTP ${response.status}`,
+        level: "error",
+        message: `GET /fog → HTTP ${status}`,
         latencyMs,
       });
     }
   } else {
-    const reason = describeFetchError(fogRes.reason);
-    raw.fog = { error: reason };
+    raw.fog = { kind: fogRes.kind, error: fogRes.message };
     if (!isLocalMock) {
       issues.push({
         checkId: "rest",
-        severity: "warn",
-        title: "GET /fog unreachable",
-        cause: reason,
-        fix: "Verify GET /fog route on the HTTP API Gateway (non-critical for warning delivery).",
+        severity: "fail",
+        errorType: fogRes.kind === "cors" ? "CORS" : "NETWORK",
+        url: fogUrl,
+        title:
+          fogRes.kind === "cors"
+            ? "GET /fog blocked by CORS policy"
+            : "GET /fog unreachable",
+        cause: fogRes.message,
+        fix:
+          fogRes.kind === "cors"
+            ? "Confirm /fog exists on the HTTP API Gateway and returns Access-Control-Allow-Origin."
+            : "Verify GET /fog route on the HTTP API Gateway.",
       });
     }
     onLog({
       scope: CHECK_META.rest.scope,
-      level: "warn",
-      message: `GET /fog failed: ${reason}`,
+      level: isLocalMock ? "warn" : "error",
+      message: `GET /fog [${fogRes.kind.toUpperCase()}]: ${fogRes.message}`,
+      latencyMs: fogRes.latencyMs,
     });
   }
 
@@ -749,7 +955,7 @@ export async function runRestCheck(
     status,
     summary:
       status === "pass"
-        ? `Redis ${redisStatus} (${redisMs}) · Region ${backendRegion} · Alert radius ${alertRadius}.`
+        ? `Redis ${redisStatus} (${redisMs}) · Region ${backendRegion} · CORS ${corsHeaderLabel}.`
         : issues[0]?.title ?? "REST diagnostics detected issues.",
     endpoint: REST_BASE_URL,
     latencyMs: totalLatencyMs,
@@ -757,11 +963,11 @@ export async function runRestCheck(
     metrics: [
       { label: "Redis", value: redisStatus, tone: redisTone },
       { label: "Redis Ping", value: redisMs },
+      { label: "CORS Header", value: corsHeaderLabel, tone: corsHeaderTone },
       { label: "Region", value: backendRegion },
       { label: "Version", value: backendVersion },
       { label: "Alert Radius", value: alertRadius },
       { label: "Fog Mode", value: fogMode },
-      { label: "Voice Set", value: voiceSet },
       { label: "Fog Cells", value: `${fogCells} (${foggyCells} foggy)` },
     ],
     issues,
@@ -770,7 +976,7 @@ export async function runRestCheck(
 }
 
 // ---------------------------------------------------------------------------
-// 3. Map Proxy & WebGL Check
+// 3. Map Proxy, Assets (Tiles / Sprites / Glyphs) & Live MapLibre Runtime Probe
 // ---------------------------------------------------------------------------
 
 function inspectWebGL(): { ok: boolean; version: string; renderer: string } {
@@ -798,6 +1004,170 @@ function inspectWebGL(): { ok: boolean; version: string; renderer: string } {
   }
 }
 
+function extractFirstFontstack(styleJson: Record<string, unknown>): string {
+  const layers = Array.isArray(styleJson.layers) ? styleJson.layers : [];
+  for (const layer of layers) {
+    if (!isRecord(layer) || !isRecord(layer.layout)) continue;
+    const textFont = layer.layout["text-font"];
+    if (!Array.isArray(textFont) || textFont.length === 0) continue;
+    if (typeof textFont[0] === "string" && textFont[0] !== "literal") {
+      return textFont[0];
+    }
+    if (textFont[0] === "literal" && Array.isArray(textFont[1]) && typeof textFont[1][0] === "string") {
+      return textFont[1][0];
+    }
+  }
+  return "Noto Sans Regular";
+}
+
+interface RuntimeMapErrorRecord {
+  message: string;
+  status?: number;
+  url?: string;
+  sourceId?: string;
+  isCorsLikely: boolean;
+}
+
+async function probeMapLibreRuntime(
+  styleUrl: string,
+  onLog: DiagnosticLogger
+): Promise<{
+  ok: boolean;
+  loaded: boolean;
+  elapsedMs: number;
+  errors: RuntimeMapErrorRecord[];
+}> {
+  if (typeof document === "undefined") {
+    return { ok: false, loaded: false, elapsedMs: 0, errors: [] };
+  }
+
+  const start = nowMs();
+  const errors: RuntimeMapErrorRecord[] = [];
+  const seen = new Set<string>();
+
+  const container = document.createElement("div");
+  container.setAttribute("aria-hidden", "true");
+  container.style.position = "fixed";
+  container.style.left = "-9999px";
+  container.style.top = "-9999px";
+  container.style.width = "256px";
+  container.style.height = "256px";
+  container.style.pointerEvents = "none";
+  container.style.opacity = "0";
+  document.body.appendChild(container);
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let loaded = false;
+    let map: maplibregl.Map | null = null;
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+    let postLoadTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (safetyTimer) clearTimeout(safetyTimer);
+      if (postLoadTimer) clearTimeout(postLoadTimer);
+      if (map) {
+        try {
+          map.remove();
+        } catch {
+          // Ignore teardown race errors
+        }
+        map = null;
+      }
+      container.remove();
+    };
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({
+        ok: loaded && errors.length === 0,
+        loaded,
+        elapsedMs: elapsedMs(start),
+        errors,
+      });
+    };
+
+    safetyTimer = setTimeout(() => {
+      finish();
+    }, MAPLIBRE_IDLE_TIMEOUT_MS);
+
+    try {
+      map = new maplibregl.Map({
+        container,
+        style: styleUrl,
+        center: CORRIDOR_CENTER,
+        zoom: CORRIDOR_DEFAULT_ZOOM,
+        attributionControl: false,
+        interactive: false,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push({ message: msg, isCorsLikely: false });
+      onLog({
+        scope: CHECK_META.map.scope,
+        level: "error",
+        message: `MapLibre init failed: ${msg}`,
+      });
+      finish();
+      return;
+    }
+
+    map.on("error", (ev) => {
+      const errObj: unknown = ev?.error;
+      const msg =
+        errObj instanceof Error
+          ? errObj.message
+          : isRecord(errObj) && typeof errObj.message === "string"
+            ? errObj.message
+            : String(errObj ?? "Unknown MapLibre error");
+      const status =
+        isRecord(errObj) && typeof errObj.status === "number"
+          ? errObj.status
+          : undefined;
+      const url =
+        isRecord(errObj) && typeof errObj.url === "string"
+          ? errObj.url
+          : undefined;
+      const evRecord: unknown = ev;
+      const sourceId =
+        isRecord(evRecord) && typeof evRecord.sourceId === "string"
+          ? evRecord.sourceId
+          : undefined;
+
+      const isCorsLikely =
+        /failed to fetch|cors|networkerror|load failed/i.test(msg) ||
+        status === 0;
+
+      const dedupeKey = `${status ?? ""}|${url ?? ""}|${msg}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+
+      errors.push({ message: msg, status, url, sourceId, isCorsLikely });
+      onLog({
+        scope: CHECK_META.map.scope,
+        level: "error",
+        message: `MapLibre runtime ${isCorsLikely ? "[CORS/NETWORK]" : "[ERROR]"}: ${msg}${url ? ` (${maskUrlHost(url)})` : ""}`,
+        detail: { status, url, sourceId, message: msg },
+      });
+    });
+
+    map.on("load", () => {
+      loaded = true;
+      postLoadTimer = setTimeout(() => {
+        finish();
+      }, MAPLIBRE_POST_LOAD_WAIT_MS);
+    });
+
+    map.on("idle", () => {
+      if (loaded) {
+        finish();
+      }
+    });
+  });
+}
+
 export async function runMapCheck(
   onLog: DiagnosticLogger
 ): Promise<DiagnosticCheckResult> {
@@ -812,6 +1182,7 @@ export async function runMapCheck(
     issues.push({
       checkId: "map",
       severity: "fail",
+      errorType: "WEBGL",
       title: "WebGL is unavailable in this browser",
       cause: "MapLibre GL JS requires WebGL/WebGL2 to render vector tiles.",
       fix: "Enable hardware acceleration in browser settings or switch to a WebGL-capable browser.",
@@ -839,12 +1210,15 @@ export async function runMapCheck(
     issues.push({
       checkId: "map",
       severity: "warn",
+      errorType: "CONFIG",
+      url: styleUrl,
       title: "Map style URL not explicitly configured",
       cause: `NEXT_PUBLIC_MAP_STYLE_URL is unset, so Live Map falls back to offline vector canvas (probing ${styleUrl} directly).`,
       fix: "Set NEXT_PUBLIC_MAP_STYLE_URL=https://{httpApiId}.execute-api.ap-southeast-2.amazonaws.com/map/style and rebuild.",
     });
   }
 
+  let styleLoadedCleanly = false;
   let styleVersion = "—";
   let sourceCount = "—";
   let layerCount = "—";
@@ -852,13 +1226,21 @@ export async function runMapCheck(
   let tileTone: DiagnosticMetric["tone"] = "default";
   let tileSize = "—";
   let tileLatency = "—";
-  let spriteStatus = "—";
+  let spriteMetric = "—";
   let spriteTone: DiagnosticMetric["tone"] = "default";
+  let glyphMetric = "—";
+  let glyphTone: DiagnosticMetric["tone"] = "default";
+  let mapLibreMetric = "Skipped";
+  let mapLibreTone: DiagnosticMetric["tone"] = "default";
+  let corsHeaderLabel = "—";
+  let corsHeaderTone: DiagnosticMetric["tone"] = "default";
   let proxyRewriteClean = "—";
   let proxyTone: DiagnosticMetric["tone"] = "default";
-  let leakedUrls: string[] = [];
+  const leakedUrls: string[] = [];
   let firstTileTemplate: string | null = null;
   let spriteBaseUrl: string | null = null;
+  let glyphsTemplate: string | null = null;
+  let sampleFontstack = "Noto Sans Regular";
 
   onLog({
     scope: CHECK_META.map.scope,
@@ -866,8 +1248,12 @@ export async function runMapCheck(
     message: `Fetching map style descriptor: ${maskUrlHost(styleUrl)}`,
   });
 
-  try {
-    const { response, latencyMs } = await fetchWithTimeout(styleUrl);
+  const styleRes = await corsAwareFetch(styleUrl);
+  if (styleRes.kind === "response") {
+    const { response, status, latencyMs, acao, isCrossOrigin } = styleRes;
+    corsHeaderLabel = acao ?? (isCrossOrigin ? "Missing" : "Same-origin");
+    corsHeaderTone = acao ? "ok" : isCrossOrigin ? "fail" : "default";
+
     if (!response.ok) {
       let errBody: unknown = null;
       try {
@@ -875,38 +1261,42 @@ export async function runMapCheck(
       } catch {
         errBody = await response.text().catch(() => null);
       }
-      raw.style = { status: response.status, latencyMs, body: errBody };
+      raw.style = { status, latencyMs, acao, body: errBody };
       const detail =
         isRecord(errBody) && typeof errBody.detail === "string"
           ? errBody.detail
           : isRecord(errBody) && typeof errBody.error === "string"
             ? errBody.error
-            : `HTTP ${response.status}`;
+            : `HTTP ${status}`;
 
       issues.push({
         checkId: "map",
         severity: "fail",
-        title: `Map style request failed (${response.status})`,
+        errorType: "HTTP",
+        url: styleUrl,
+        title: `Map style request failed (${status})`,
         cause: `${detail} at ${maskUrlHost(styleUrl)}.`,
         fix:
-          response.status === 502
+          status === 502
             ? "Check Lambda IAM geo:GetMap* permissions and confirm MAP_NAME ('dhundh-kavach-map') exists in ap-southeast-2."
             : "Verify NEXT_PUBLIC_MAP_STYLE_URL points to the HTTP API Gateway /map/style route.",
       });
       onLog({
         scope: CHECK_META.map.scope,
         level: "error",
-        message: `GET /map/style → ${response.status} (${detail})`,
+        message: `GET /map/style → ${status} (${detail})`,
         latencyMs,
         detail: errBody,
       });
     } else {
-      const styleJson: unknown = await response.json();
+      const styleJson: unknown = await response.json().catch(() => null);
       if (!isRecord(styleJson) || styleJson.version !== 8) {
-        raw.style = { status: response.status, latencyMs, valid: false };
+        raw.style = { status, latencyMs, acao, valid: false };
         issues.push({
           checkId: "map",
           severity: "fail",
+          errorType: "HTTP",
+          url: styleUrl,
           title: "Invalid MapLibre style JSON",
           cause: "Response from /map/style is missing version: 8.",
           fix: "Confirm backend/src/map.mjs returns the rewritten Amazon Location Service style descriptor.",
@@ -918,30 +1308,30 @@ export async function runMapCheck(
           latencyMs,
         });
       } else {
+        styleLoadedCleanly = true;
         styleVersion = `v${String(styleJson.version)}`;
         const sources = isRecord(styleJson.sources) ? styleJson.sources : {};
         const layers = Array.isArray(styleJson.layers) ? styleJson.layers : [];
         sourceCount = String(Object.keys(sources).length);
         layerCount = String(layers.length);
+        sampleFontstack = extractFirstFontstack(styleJson);
 
         const isDirectApiKeyMode =
           !MAP_STYLE_URL &&
           styleUrl.includes("maps.geo.") &&
           styleUrl.includes("?key=");
 
-        // Inspect rewritten URLs when running through the backend proxy
         if (typeof styleJson.sprite === "string") {
           spriteBaseUrl = styleJson.sprite;
           if (!isDirectApiKeyMode && /maps\.geo\./i.test(styleJson.sprite)) {
             leakedUrls.push(`sprite: ${styleJson.sprite}`);
           }
         }
-        if (
-          !isDirectApiKeyMode &&
-          typeof styleJson.glyphs === "string" &&
-          /maps\.geo\./i.test(styleJson.glyphs)
-        ) {
-          leakedUrls.push(`glyphs: ${styleJson.glyphs}`);
+        if (typeof styleJson.glyphs === "string") {
+          glyphsTemplate = styleJson.glyphs;
+          if (!isDirectApiKeyMode && /maps\.geo\./i.test(styleJson.glyphs)) {
+            leakedUrls.push(`glyphs: ${styleJson.glyphs}`);
+          }
         }
         for (const [srcName, srcVal] of Object.entries(sources)) {
           if (!isRecord(srcVal)) continue;
@@ -976,6 +1366,8 @@ export async function runMapCheck(
           issues.push({
             checkId: "map",
             severity: "fail",
+            errorType: "CONFIG",
+            url: styleUrl,
             title: "Map style contains unproxied AWS maps.geo URLs",
             cause: `Browser cannot fetch ${leakedUrls[0]} without IAM credentials or an API key.`,
             fix: "Ensure rewriteStyle() in backend/src/map.mjs rewrites sprite, glyphs, and source tiles to the proxy base URL.",
@@ -983,36 +1375,52 @@ export async function runMapCheck(
         }
 
         raw.style = {
-          status: response.status,
+          status,
           latencyMs,
+          acao,
           version: styleJson.version,
           sourceNames: Object.keys(sources),
           layerCount: layers.length,
+          spriteBaseUrl,
+          glyphsTemplate,
+          sampleFontstack,
           leakedUrls,
         };
 
         onLog({
           scope: CHECK_META.map.scope,
           level: leakedUrls.length === 0 ? "ok" : "error",
-          message: `GET /map/style → 200 (${sourceCount} source(s), ${layerCount} layers, proxy=${proxyRewriteClean})`,
+          message: `GET /map/style → 200 (${sourceCount} source(s), ${layerCount} layers, proxy=${proxyRewriteClean}, ACAO=${acao ?? "none"})`,
           latencyMs,
         });
       }
     }
-  } catch (err) {
-    const reason = describeFetchError(err);
-    raw.style = { error: reason };
+  } else {
+    if (styleRes.kind === "cors") {
+      corsHeaderLabel = "CORS Blocked";
+      corsHeaderTone = "fail";
+    }
+    raw.style = { kind: styleRes.kind, error: styleRes.message };
     issues.push({
       checkId: "map",
       severity: "fail",
-      title: "Cannot reach map style endpoint",
-      cause: `${reason} while requesting ${maskUrlHost(styleUrl)}.`,
-      fix: "Confirm NEXT_PUBLIC_MAP_STYLE_URL is correct, the HTTP API Gateway is deployed, and CORS allows GET /map/style.",
+      errorType: styleRes.kind === "cors" ? "CORS" : "NETWORK",
+      url: styleUrl,
+      title:
+        styleRes.kind === "cors"
+          ? "Map style blocked by CORS policy"
+          : "Cannot reach map style endpoint",
+      cause: `${styleRes.message} (${maskUrlHost(styleUrl)})`,
+      fix:
+        styleRes.kind === "cors"
+          ? "Enable HTTP API Gateway CorsConfiguration (AllowOrigins: ['*']) and verify GET /map/style returns access-control-allow-origin: *."
+          : "Confirm NEXT_PUBLIC_MAP_STYLE_URL is correct and the HTTP API Gateway is deployed.",
     });
     onLog({
       scope: CHECK_META.map.scope,
       level: "error",
-      message: `GET /map/style failed: ${reason}`,
+      message: `GET /map/style [${styleRes.kind.toUpperCase()}]: ${styleRes.message}`,
+      latencyMs: styleRes.latencyMs,
     });
   }
 
@@ -1030,20 +1438,20 @@ export async function runMapCheck(
     message: `Probing sample vector tile (${SAMPLE_TILE_COORDS.z}/${SAMPLE_TILE_COORDS.x}/${SAMPLE_TILE_COORDS.y})`,
   });
 
-  try {
-    const { response, latencyMs } = await fetchWithTimeout(tileUrl);
+  const tileRes = await corsAwareFetch(tileUrl);
+  if (tileRes.kind === "response") {
+    const { response, status, latencyMs, acao, contentType } = tileRes;
     tileLatency = `${latencyMs} ms`;
-    const contentType = response.headers.get("content-type") || "unknown";
     if (response.ok) {
       const buf = await response.arrayBuffer();
       tileSize = formatByteSize(buf.byteLength);
       if (buf.byteLength > 0) {
-        tileStatus = `200 OK`;
+        tileStatus = "200 OK";
         tileTone = "ok";
         onLog({
           scope: CHECK_META.map.scope,
           level: "ok",
-          message: `Tile ${SAMPLE_TILE_COORDS.z}/${SAMPLE_TILE_COORDS.x}/${SAMPLE_TILE_COORDS.y} → 200 (${tileSize}, ${contentType})`,
+          message: `Tile ${SAMPLE_TILE_COORDS.z}/${SAMPLE_TILE_COORDS.x}/${SAMPLE_TILE_COORDS.y} → 200 (${tileSize}, ${contentType}, ACAO=${acao ?? "none"})`,
           latencyMs,
         });
       } else {
@@ -1052,30 +1460,36 @@ export async function runMapCheck(
         issues.push({
           checkId: "map",
           severity: "fail",
+          errorType: "HTTP",
+          url: tileUrl,
           title: "Map vector tile returned 0 bytes",
           cause: `${maskUrlHost(tileUrl)} returned HTTP 200 with an empty body.`,
           fix: "Check backend/src/map.mjs base64 encoding (`isBase64Encoded: true`) and GetMapTileCommand response.",
         });
       }
-      raw.tile = { status: response.status, latencyMs, bytes: buf.byteLength, contentType };
+      raw.tile = { status, latencyMs, acao, bytes: buf.byteLength, contentType };
     } else {
-      let errDetail = `HTTP ${response.status}`;
+      let errDetail = `HTTP ${status}`;
       try {
         const j: unknown = await response.json();
-        if (isRecord(j) && typeof j.detail === "string") errDetail = `${response.status}: ${j.detail}`;
+        if (isRecord(j) && typeof j.detail === "string") {
+          errDetail = `${status}: ${j.detail}`;
+        }
       } catch {
         // ignore non-JSON
       }
-      tileStatus = `HTTP ${response.status}`;
+      tileStatus = `HTTP ${status}`;
       tileTone = "fail";
       issues.push({
         checkId: "map",
         severity: "fail",
-        title: `Map tile fetch failed (${response.status})`,
+        errorType: "HTTP",
+        url: tileUrl,
+        title: `Map tile fetch failed (${status})`,
         cause: `${errDetail} from ${maskUrlHost(tileUrl)}.`,
         fix: "Verify Lambda IAM policy allows geo:GetMapTile on dhundh-kavach-map and API Gateway serves /map/tiles/{z}/{x}/{y}.",
       });
-      raw.tile = { status: response.status, latencyMs, error: errDetail };
+      raw.tile = { status, latencyMs, acao, error: errDetail };
       onLog({
         scope: CHECK_META.map.scope,
         level: "error",
@@ -1083,71 +1497,257 @@ export async function runMapCheck(
         latencyMs,
       });
     }
-  } catch (err) {
-    const reason = describeFetchError(err);
-    tileStatus = "Failed";
+  } else {
+    tileStatus = tileRes.kind === "cors" ? "CORS Blocked" : "Failed";
     tileTone = "fail";
-    raw.tile = { error: reason };
+    raw.tile = { kind: tileRes.kind, error: tileRes.message };
     issues.push({
       checkId: "map",
       severity: "fail",
-      title: "Sample vector tile unreachable",
-      cause: reason,
-      fix: "Verify /map/tiles/{z}/{x}/{y} route, CORS headers, and Amazon Location Service availability.",
+      errorType: tileRes.kind === "cors" ? "CORS" : "NETWORK",
+      url: tileUrl,
+      title:
+        tileRes.kind === "cors"
+          ? "Map vector tile blocked by CORS policy"
+          : "Sample vector tile unreachable",
+      cause: tileRes.message,
+      fix:
+        tileRes.kind === "cors"
+          ? "Verify API Gateway route /map/tiles/{z}/{x}/{y} exists and returns Access-Control-Allow-Origin."
+          : "Verify /map/tiles/{z}/{x}/{y} route and Amazon Location Service availability.",
     });
     onLog({
       scope: CHECK_META.map.scope,
       level: "error",
-      message: `Vector tile fetch error: ${reason}`,
+      message: `Vector tile [${tileRes.kind.toUpperCase()}]: ${tileRes.message}`,
+      latencyMs: tileRes.latencyMs,
     });
   }
 
-  // 3d. Sprite metadata probe (if style defined a sprite URL)
+  // 3d. ALL sprite variants MapLibre requests (.json, .png, @2x.json, @2x.png)
   if (spriteBaseUrl) {
-    const spriteUrl = spriteBaseUrl.includes("?")
-      ? spriteBaseUrl.replace("?", ".json?")
-      : `${spriteBaseUrl}.json`;
-    try {
-      const { response, latencyMs } = await fetchWithTimeout(spriteUrl);
-      if (response.ok) {
-        const json: unknown = await response.json();
-        const iconCount = isRecord(json) ? Object.keys(json).length : 0;
-        spriteStatus = `200 (${iconCount} icons)`;
-        spriteTone = "ok";
-        raw.sprite = { status: response.status, latencyMs, iconCount };
+    const bareSpritePath = spriteBaseUrl.split("?")[0].replace(/\/+$/, "");
+    const endsWithSpritesRoot = /\/map\/sprites$/i.test(bareSpritePath);
+    const spriteVariants = [
+      { label: "sprite.json", url: buildSpriteUrl(spriteBaseUrl, ".json") },
+      { label: "sprite.png", url: buildSpriteUrl(spriteBaseUrl, ".png") },
+      { label: "sprite@2x.json", url: buildSpriteUrl(spriteBaseUrl, "@2x.json") },
+      { label: "sprite@2x.png", url: buildSpriteUrl(spriteBaseUrl, "@2x.png") },
+    ];
+
+    onLog({
+      scope: CHECK_META.map.scope,
+      level: "info",
+      message: `Probing 4 MapLibre sprite variants from ${maskUrlHost(spriteBaseUrl)}`,
+    });
+
+    const spriteResults = await Promise.all(
+      spriteVariants.map(async (v) => {
+        const res = await corsAwareFetch(v.url);
+        if (res.kind === "response") {
+          const bytes = res.ok ? (await res.response.arrayBuffer()).byteLength : 0;
+          return {
+            label: v.label,
+            url: v.url,
+            kind: "response" as const,
+            status: res.status,
+            ok: res.ok && bytes > 0,
+            bytes,
+            acao: res.acao,
+            latencyMs: res.latencyMs,
+          };
+        }
+        return {
+          label: v.label,
+          url: v.url,
+          kind: res.kind,
+          ok: false,
+          message: res.message,
+          latencyMs: res.latencyMs,
+        };
+      })
+    );
+
+    raw.sprites = spriteResults;
+    const failedSprites = spriteResults.filter((r) => !r.ok);
+    const passedSprites = spriteResults.length - failedSprites.length;
+    spriteMetric = `${passedSprites}/${spriteResults.length} OK`;
+    spriteTone = failedSprites.length === 0 ? "ok" : "fail";
+
+    const spriteRootHint = endsWithSpritesRoot
+      ? " Notice `style.sprite` ends in `/map/sprites` without a filename prefix — MapLibre appends `.json`/`.png`/`@2x.json` to request `/map/sprites.json`, which misses an API Gateway `/map/sprites/{file+}` route and returns a raw 404 without Access-Control-Allow-Origin (appearing in Chrome as a CORS error). Rewrite `style.sprite` to `${base}/map/sprites/sprites` or add a matching route + CorsConfiguration."
+      : " Confirm backend `/map/sprites/{file+}` serves this file with Access-Control-Allow-Origin.";
+
+    for (const s of spriteResults) {
+      if (s.ok && s.kind === "response") {
         onLog({
           scope: CHECK_META.map.scope,
           level: "ok",
-          message: `Sprite JSON → 200 (${iconCount} icons)`,
-          latencyMs,
+          message: `${s.label} → 200 (${formatByteSize(s.bytes)}, ACAO=${s.acao ?? "none"})`,
+          latencyMs: s.latencyMs,
+        });
+      } else if (s.kind === "response") {
+        onLog({
+          scope: CHECK_META.map.scope,
+          level: "error",
+          message: `${s.label} → HTTP ${s.status}${s.bytes === 0 && s.status === 200 ? " (0 B)" : ""} (${maskUrlHost(s.url)})`,
+          latencyMs: s.latencyMs,
+        });
+        issues.push({
+          checkId: "map",
+          severity: "fail",
+          errorType: "HTTP",
+          url: s.url,
+          title: `Map ${s.label} failed (${s.status})`,
+          cause: `${maskUrlHost(s.url)} returned HTTP ${s.status} (${s.bytes} B).`,
+          fix: spriteRootHint.trim(),
         });
       } else {
-        spriteStatus = `HTTP ${response.status}`;
-        spriteTone = "warn";
+        const isCors = s.kind === "cors";
+        onLog({
+          scope: CHECK_META.map.scope,
+          level: "error",
+          message: `${s.label} [${s.kind.toUpperCase()}]: ${s.message} (${maskUrlHost(s.url)})`,
+          latencyMs: s.latencyMs,
+        });
+        issues.push({
+          checkId: "map",
+          severity: "fail",
+          errorType: isCors ? "CORS" : "NETWORK",
+          url: s.url,
+          title: isCors
+            ? `Map ${s.label} blocked by CORS policy`
+            : `Map ${s.label} unreachable`,
+          cause: s.message,
+          fix: spriteRootHint.trim(),
+        });
+      }
+    }
+  }
+
+  // 3e. Font glyphs probe (.pbf)
+  if (glyphsTemplate) {
+    const glyphUrl = glyphsTemplate
+      .replace("{fontstack}", encodeURIComponent(sampleFontstack))
+      .replace("{range}", "0-255");
+    onLog({
+      scope: CHECK_META.map.scope,
+      level: "info",
+      message: `Probing font glyphs (${sampleFontstack} / 0-255.pbf)`,
+    });
+
+    const glyphRes = await corsAwareFetch(glyphUrl);
+    if (glyphRes.kind === "response") {
+      const bytes = glyphRes.ok ? (await glyphRes.response.arrayBuffer()).byteLength : 0;
+      raw.glyphs = {
+        url: glyphUrl,
+        fontstack: sampleFontstack,
+        status: glyphRes.status,
+        bytes,
+        acao: glyphRes.acao,
+        latencyMs: glyphRes.latencyMs,
+      };
+      if (glyphRes.ok && bytes > 0) {
+        glyphMetric = `200 (${formatByteSize(bytes)})`;
+        glyphTone = "ok";
+        onLog({
+          scope: CHECK_META.map.scope,
+          level: "ok",
+          message: `Glyphs (${sampleFontstack} 0-255.pbf) → 200 (${formatByteSize(bytes)}, ACAO=${glyphRes.acao ?? "none"})`,
+          latencyMs: glyphRes.latencyMs,
+        });
+      } else {
+        glyphMetric = glyphRes.ok ? "Empty (0 B)" : `HTTP ${glyphRes.status}`;
+        glyphTone = "fail";
+        issues.push({
+          checkId: "map",
+          severity: "fail",
+          errorType: "HTTP",
+          url: glyphUrl,
+          title: `Map font glyphs failed (${glyphRes.status})`,
+          cause: `${maskUrlHost(glyphUrl)} returned HTTP ${glyphRes.status} (${bytes} B).`,
+          fix: "Verify API Gateway route /map/glyphs/{fontstack}/{range} and Lambda geo:GetMapGlyphs permission.",
+        });
+        onLog({
+          scope: CHECK_META.map.scope,
+          level: "error",
+          message: `Glyphs failed → HTTP ${glyphRes.status} (${maskUrlHost(glyphUrl)})`,
+          latencyMs: glyphRes.latencyMs,
+        });
+      }
+    } else {
+      const isCors = glyphRes.kind === "cors";
+      glyphMetric = isCors ? "CORS Blocked" : "Failed";
+      glyphTone = "fail";
+      raw.glyphs = { url: glyphUrl, kind: glyphRes.kind, error: glyphRes.message };
+      issues.push({
+        checkId: "map",
+        severity: "fail",
+        errorType: isCors ? "CORS" : "NETWORK",
+        url: glyphUrl,
+        title: isCors
+          ? "Map font glyphs blocked by CORS policy"
+          : "Map font glyphs unreachable",
+        cause: glyphRes.message,
+        fix: isCors
+          ? "Check /map/glyphs/{fontstack}/{range} route matching (encoded spaces) and HTTP API CorsConfiguration."
+          : "Check /map/glyphs/{fontstack}/{range} route and Lambda availability.",
+      });
+      onLog({
+        scope: CHECK_META.map.scope,
+        level: "error",
+        message: `Glyphs [${glyphRes.kind.toUpperCase()}]: ${glyphRes.message}`,
+        latencyMs: glyphRes.latencyMs,
+      });
+    }
+  }
+
+  // 3f. Live headless MapLibre GL JS runtime probe (catches the exact errors `/` hits)
+  if (webgl.ok && styleLoadedCleanly) {
+    onLog({
+      scope: CHECK_META.map.scope,
+      level: "info",
+      message: "Running headless MapLibre GL JS load probe…",
+    });
+    const rt = await probeMapLibreRuntime(styleUrl, onLog);
+    raw.mapLibreRuntime = rt;
+    if (rt.errors.length === 0) {
+      mapLibreMetric = rt.loaded ? `Clean (${rt.elapsedMs}ms)` : "Timeout (0 errs)";
+      mapLibreTone = rt.loaded ? "ok" : "warn";
+      if (!rt.loaded) {
         issues.push({
           checkId: "map",
           severity: "warn",
-          title: `Map sprite returned HTTP ${response.status}`,
-          cause: `${maskUrlHost(spriteUrl)} failed to load icons/sprites.`,
-          fix: "Check /map/sprites/{file} route and Lambda geo:GetMapSprites permission.",
+          errorType: "MAP_RUNTIME",
+          url: styleUrl,
+          title: "Headless MapLibre load did not finish within 6s",
+          cause: "No runtime errors fired, but the style did not emit 'load' before timeout.",
+          fix: "Check tile/style latency and inspect Network tab on /.",
         });
-        raw.sprite = { status: response.status, latencyMs };
+      } else {
         onLog({
           scope: CHECK_META.map.scope,
-          level: "warn",
-          message: `Sprite JSON → HTTP ${response.status}`,
-          latencyMs,
+          level: "ok",
+          message: `Headless MapLibre load clean (0 runtime errors)`,
+          latencyMs: rt.elapsedMs,
         });
       }
-    } catch (err) {
-      const reason = describeFetchError(err);
-      spriteStatus = "Unreachable";
-      spriteTone = "warn";
-      raw.sprite = { error: reason };
-      onLog({
-        scope: CHECK_META.map.scope,
-        level: "warn",
-        message: `Sprite probe failed: ${reason}`,
+    } else {
+      mapLibreMetric = `${rt.errors.length} error(s)`;
+      mapLibreTone = "fail";
+      const hasCorsLike = rt.errors.some((e) => e.isCorsLikely);
+      const summaryLines = rt.errors
+        .slice(0, 3)
+        .map((e) => `${e.message}${e.url ? ` [${maskUrlHost(e.url)}]` : ""}`)
+        .join(" | ");
+      issues.push({
+        checkId: "map",
+        severity: "fail",
+        errorType: hasCorsLike ? "CORS" : "MAP_RUNTIME",
+        url: rt.errors[0]?.url || styleUrl,
+        title: `MapLibre runtime fired ${rt.errors.length} error(s)`,
+        cause: `${summaryLines}${rt.errors.length > 3 ? ` (+${rt.errors.length - 3} more)` : ""}`,
+        fix: "This is the exact failure causing Live Map on / to fall back to OFFLINE_VECTOR. Inspect the failing asset URLs in the logs below and fix the backend route / CORS headers.",
       });
     }
   }
@@ -1162,20 +1762,20 @@ export async function runMapCheck(
     status,
     summary:
       status === "pass"
-        ? `Style ${styleVersion} (${layerCount} layers) · Tile ${tileSize} in ${tileLatency} · ${webgl.version}.`
+        ? `Style ${styleVersion} (${layerCount} layers) · Tile ${tileSize} (${tileLatency}) · Sprites ${spriteMetric} · MapLibre ${mapLibreMetric}.`
         : issues[0]?.title ?? "Map proxy diagnostics reported issues.",
     endpoint: maskUrlHost(styleUrl),
     latencyMs: totalLatencyMs,
     checkedAt: Date.now(),
     metrics: [
       { label: "WebGL", value: webgl.version, tone: webgl.ok ? "ok" : "fail" },
-      { label: "Style", value: styleVersion },
-      { label: "Sources / Layers", value: `${sourceCount} / ${layerCount}` },
+      { label: "CORS Header", value: corsHeaderLabel, tone: corsHeaderTone },
+      { label: "Style / Layers", value: `${styleVersion} · ${layerCount}` },
       { label: "Proxy Rewrite", value: proxyRewriteClean, tone: proxyTone },
-      { label: "Sample Tile", value: tileStatus, tone: tileTone },
-      { label: "Tile Size / RTT", value: `${tileSize} · ${tileLatency}` },
-      { label: "Sprite", value: spriteStatus, tone: spriteTone },
-      { label: "Map Name", value: AMAZON_LOCATION_MAP_NAME },
+      { label: "Sample Tile", value: `${tileStatus} (${tileLatency})`, tone: tileTone },
+      { label: "Sprites (.json/@2x)", value: spriteMetric, tone: spriteTone },
+      { label: "Glyphs (.pbf)", value: glyphMetric, tone: glyphTone },
+      { label: "MapLibre Load", value: mapLibreMetric, tone: mapLibreTone },
     ],
     issues,
     raw,
@@ -1259,8 +1859,8 @@ export async function runWsControlCheck(
           },
           {
             label: "hb → pong RTT",
-            value: pongRttMs !== undefined ? `${pongRttMs} ms` : "—",
-            tone: pongRttMs !== undefined ? "ok" : "warn",
+            value: pongRttMs !== undefined ? `${pongRttMs} ms` : "Timeout",
+            tone: pongRttMs !== undefined ? "ok" : "fail",
           },
           {
             label: "Clock Skew",
@@ -1299,7 +1899,8 @@ export async function runWsControlCheck(
     try {
       ws = new WebSocket(url);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not construct WebSocket";
+      const msg =
+        err instanceof Error ? err.message : "Could not construct WebSocket";
       onLog({
         scope: CHECK_META.ws_control.scope,
         level: "error",
@@ -1309,6 +1910,8 @@ export async function runWsControlCheck(
         {
           checkId: "ws_control",
           severity: "fail",
+          errorType: "WS",
+          url: `${WSS_URL}?role=control&pv=${PROTOCOL_VERSION}`,
           title: "Cannot open control WebSocket",
           cause: msg,
           fix: "Check NEXT_PUBLIC_WSS_URL format (must start with ws:// or wss://).",
@@ -1327,6 +1930,8 @@ export async function runWsControlCheck(
         {
           checkId: "ws_control",
           severity: "fail",
+          errorType: "WS",
+          url: `${WSS_URL}?role=control&pv=${PROTOCOL_VERSION}`,
           title: "Control WebSocket timed out",
           cause:
             handshakeMs === undefined
@@ -1355,7 +1960,8 @@ export async function runWsControlCheck(
         onLog({
           scope: CHECK_META.ws_control.scope,
           level: "warn",
-          message: "No connected frame after 1.5s — sent {\"type\":\"hello\"} nudge",
+          message:
+            'No connected frame after 1.5s — sent {"type":"hello"} nudge',
         });
       }, WS_HELLO_NUDGE_MS);
     };
@@ -1403,7 +2009,8 @@ export async function runWsControlCheck(
           onLog({
             scope: CHECK_META.ws_control.scope,
             level: "info",
-            message: "Sent hb and subscribe (includeSim=true) — awaiting pong & fleet",
+            message:
+              "Sent hb and subscribe (includeSim=true) — awaiting pong & fleet",
           });
 
           fleetTimer = setTimeout(() => {
@@ -1411,25 +2018,36 @@ export async function runWsControlCheck(
             if (pongRttMs === undefined) {
               issues.push({
                 checkId: "ws_control",
-                severity: "warn",
+                severity: "fail",
+                errorType: "WS",
+                url: `${WSS_URL}?role=control&pv=${PROTOCOL_VERSION}`,
                 title: "Heartbeat pong not received within 4s",
-                cause: "Sent {\"type\":\"hb\"} after handshake but no pong arrived before timeout.",
+                cause:
+                  'Sent {"type":"hb"} after handshake but no pong arrived before timeout.',
                 fix: "Check backend hb route handler and API Gateway latency.",
+              });
+              onLog({
+                scope: CHECK_META.ws_control.scope,
+                level: "error",
+                message: "No pong frame received within 4s of hb",
               });
             }
             if (fleetSummary === "Not received") {
               fleetSummary = "No fleet push (4s)";
-              fleetTone = "warn";
+              fleetTone = "fail";
               issues.push({
                 checkId: "ws_control",
-                severity: "warn",
+                severity: "fail",
+                errorType: "WS",
+                url: `${WSS_URL}?role=control&pv=${PROTOCOL_VERSION}`,
                 title: "No fleet snapshot received within 4s",
-                cause: "Subscribed to DEFAULT_CONTROL_BBOX, but backend sent no fleet frame.",
+                cause:
+                  "Subscribed to DEFAULT_CONTROL_BBOX, but backend sent no fleet frame.",
                 fix: "Verify subscribe route handler on the backend and confirm Redis is up (see REST API check).",
               });
               onLog({
                 scope: CHECK_META.ws_control.scope,
-                level: "warn",
+                level: "error",
                 message: "No fleet frame received within 4s of subscribe",
               });
             }
@@ -1477,6 +2095,8 @@ export async function runWsControlCheck(
         issues.push({
           checkId: "ws_control",
           severity: "fail",
+          errorType: "WS",
+          url: `${WSS_URL}?role=control&pv=${PROTOCOL_VERSION}`,
           title: `Server error frame: ${parsed.code}`,
           cause: parsed.message,
           fix:
@@ -1514,6 +2134,8 @@ export async function runWsControlCheck(
         {
           checkId: "ws_control",
           severity: "fail",
+          errorType: "WS",
+          url: `${WSS_URL}?role=control&pv=${PROTOCOL_VERSION}`,
           title: `Control socket closed (${event.code})`,
           cause: diag.cause,
           fix: diag.fix,
@@ -1533,12 +2155,13 @@ export async function runWsDriverCheck(
   const start = nowMs();
   const sid = generateUuidV4();
   const url = buildWsUrl({ baseUrl: WSS_URL, sid, role: "driver", lang: "hi" });
+  const endpointLabel = `${WSS_URL}?role=driver&lang=hi&pv=${PROTOCOL_VERSION}`;
   const issues: DiagnosticIssue[] = [];
 
   onLog({
     scope: CHECK_META.ws_driver.scope,
     level: "info",
-    message: `Opening read-only driver socket → ${WSS_URL}?role=driver&lang=hi&pv=${PROTOCOL_VERSION}`,
+    message: `Opening read-only driver socket → ${endpointLabel}`,
   });
 
   return new Promise<DiagnosticCheckResult>((resolve) => {
@@ -1581,7 +2204,7 @@ export async function runWsDriverCheck(
           status === "pass"
             ? `Handshake ${handshakeMs ?? totalMs}ms · getConfig & setLang→en confirmed.`
             : allIssues[0]?.title ?? "Driver WebSocket check failed.",
-        endpoint: `${WSS_URL}?role=driver&lang=hi&pv=${PROTOCOL_VERSION}`,
+        endpoint: endpointLabel,
         latencyMs: totalMs,
         checkedAt: Date.now(),
         metrics: [
@@ -1596,13 +2219,13 @@ export async function runWsDriverCheck(
           },
           {
             label: "getConfig",
-            value: configReceived ? "OK" : "Pending/Missing",
-            tone: configReceived ? "ok" : "warn",
+            value: configReceived ? "OK" : "Timeout",
+            tone: configReceived ? "ok" : "fail",
           },
           {
             label: "setLang → en",
-            value: langChangedOk ? `OK (${langReturned})` : "Pending/Missing",
-            tone: langChangedOk ? "ok" : "warn",
+            value: langChangedOk ? `OK (${langReturned})` : "Timeout",
+            tone: langChangedOk ? "ok" : "fail",
           },
           { label: "Voice Set", value: voiceSet },
           { label: "Side Effects", value: "None (read-only)", tone: "ok" },
@@ -1625,11 +2248,14 @@ export async function runWsDriverCheck(
     try {
       ws = new WebSocket(url);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not construct WebSocket";
+      const msg =
+        err instanceof Error ? err.message : "Could not construct WebSocket";
       finish([
         {
           checkId: "ws_driver",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: "Cannot open driver WebSocket",
           cause: msg,
           fix: "Check NEXT_PUBLIC_WSS_URL format.",
@@ -1643,19 +2269,35 @@ export async function runWsDriverCheck(
         if (!configReceived) {
           issues.push({
             checkId: "ws_driver",
-            severity: "warn",
+            severity: "fail",
+            errorType: "WS",
+            url: endpointLabel,
             title: "getConfig reply timed out",
-            cause: "Driver socket connected, but no config frame came back within 10s.",
-            fix: "Confirm backend handler supports type=\"getConfig\".",
+            cause:
+              "Driver socket connected, but no config frame came back within 10s.",
+            fix: 'Confirm backend handler supports type="getConfig".',
+          });
+          onLog({
+            scope: CHECK_META.ws_driver.scope,
+            level: "error",
+            message: "getConfig reply timed out after 10s",
           });
         }
         if (!langChangedOk) {
           issues.push({
             checkId: "ws_driver",
-            severity: "warn",
+            severity: "fail",
+            errorType: "WS",
+            url: endpointLabel,
             title: "setLang reply timed out",
-            cause: "Sent setLang(en), but no langChanged frame came back within 10s.",
-            fix: "Confirm backend handler supports type=\"setLang\".",
+            cause:
+              "Sent setLang(en), but no langChanged frame came back within 10s.",
+            fix: 'Confirm backend handler supports type="setLang".',
+          });
+          onLog({
+            scope: CHECK_META.ws_driver.scope,
+            level: "error",
+            message: "setLang reply timed out after 10s",
           });
         }
         finish();
@@ -1665,6 +2307,8 @@ export async function runWsDriverCheck(
         {
           checkId: "ws_driver",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: "Driver WebSocket handshake timed out",
           cause: "Did not receive connected frame within 10s.",
           fix: "Check WSS_URL reachability and backend welcome invocation.",
@@ -1690,7 +2334,8 @@ export async function runWsDriverCheck(
         onLog({
           scope: CHECK_META.ws_driver.scope,
           level: "warn",
-          message: "No connected frame after 1.5s — sent {\"type\":\"hello\"} nudge",
+          message:
+            'No connected frame after 1.5s — sent {"type":"hello"} nudge',
         });
       }, WS_HELLO_NUDGE_MS);
     };
@@ -1755,6 +2400,8 @@ export async function runWsDriverCheck(
         issues.push({
           checkId: "ws_driver",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: `Driver error frame: ${parsed.code}`,
           cause: parsed.message,
           fix: "Review backend error frame detail and confirm Protocol v1.2 handler is deployed.",
@@ -1780,6 +2427,8 @@ export async function runWsDriverCheck(
         {
           checkId: "ws_driver",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: `Driver socket closed (${event.code})`,
           cause: diag.cause,
           fix: diag.fix,
@@ -1799,12 +2448,13 @@ export async function runWsSimCheck(
   const start = nowMs();
   const sid = generateUuidV4();
   const url = buildWsUrl({ baseUrl: WSS_URL, sid, role: "sim" });
+  const endpointLabel = `${WSS_URL}?role=sim&pv=${PROTOCOL_VERSION}`;
   const issues: DiagnosticIssue[] = [];
 
   onLog({
     scope: CHECK_META.ws_sim.scope,
     level: "info",
-    message: `Opening simulator socket → ${WSS_URL}?role=sim&pv=${PROTOCOL_VERSION}`,
+    message: `Opening simulator socket → ${endpointLabel}`,
   });
 
   return new Promise<DiagnosticCheckResult>((resolve) => {
@@ -1843,7 +2493,7 @@ export async function runWsSimCheck(
           status === "pass"
             ? `Handshake completed in ${handshakeMs ?? totalMs}ms (alertRadius=${alertRadius}).`
             : allIssues[0]?.title ?? "Simulator WebSocket check failed.",
-        endpoint: `${WSS_URL}?role=sim&pv=${PROTOCOL_VERSION}`,
+        endpoint: endpointLabel,
         latencyMs: totalMs,
         checkedAt: Date.now(),
         metrics: [
@@ -1871,11 +2521,14 @@ export async function runWsSimCheck(
     try {
       ws = new WebSocket(url);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Could not construct WebSocket";
+      const msg =
+        err instanceof Error ? err.message : "Could not construct WebSocket";
       finish([
         {
           checkId: "ws_sim",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: "Cannot open simulator WebSocket",
           cause: msg,
           fix: "Check NEXT_PUBLIC_WSS_URL format.",
@@ -1889,6 +2542,8 @@ export async function runWsSimCheck(
         {
           checkId: "ws_sim",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: "Simulator WebSocket timed out",
           cause: "No connected frame received within 8s.",
           fix: "Verify WSS_URL is running and accepts role=sim with pv=1.",
@@ -1907,7 +2562,8 @@ export async function runWsSimCheck(
         onLog({
           scope: CHECK_META.ws_sim.scope,
           level: "warn",
-          message: "No connected frame after 1.5s — sent {\"type\":\"hello\"} nudge",
+          message:
+            'No connected frame after 1.5s — sent {"type":"hello"} nudge',
         });
       }, WS_HELLO_NUDGE_MS);
     };
@@ -1941,6 +2597,8 @@ export async function runWsSimCheck(
         issues.push({
           checkId: "ws_sim",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: `Simulator error frame: ${parsed.code}`,
           cause: parsed.message,
           fix: "Check backend role=sim handler.",
@@ -1966,6 +2624,8 @@ export async function runWsSimCheck(
         {
           checkId: "ws_sim",
           severity: "fail",
+          errorType: "WS",
+          url: endpointLabel,
           title: `Simulator socket closed (${event.code})`,
           cause: diag.cause,
           fix: diag.fix,
@@ -1982,7 +2642,11 @@ export async function runWsSimCheck(
 const AUDIO_PROBES = [
   { key: "hiClip", label: "Hindi clip", url: "/voice/hi/hz_brake_200.mp3" },
   { key: "enClip", label: "English clip", url: "/voice/en/hz_brake_200.mp3" },
-  { key: "legacyClip", label: "Legacy fallback", url: "/api/audio/HARD_BRAKE_AHEAD" },
+  {
+    key: "legacyClip",
+    label: "Legacy fallback",
+    url: "/api/audio/HARD_BRAKE_AHEAD",
+  },
 ] as const;
 
 export async function runAudioCheck(
@@ -1999,32 +2663,40 @@ export async function runAudioCheck(
     message: "Checking bundled voice MP3 routes and browser AudioContext",
   });
 
-  const results = await Promise.allSettled(
+  const results = await Promise.all(
     AUDIO_PROBES.map(async (probe) => {
-      const { response, latencyMs } = await fetchWithTimeout(probe.url);
-      const contentType = response.headers.get("content-type") || "unknown";
-      const buf = response.ok ? await response.arrayBuffer() : new ArrayBuffer(0);
+      const res = await corsAwareFetch(probe.url);
+      if (res.kind === "response") {
+        const buf = res.ok
+          ? await res.response.arrayBuffer()
+          : new ArrayBuffer(0);
+        return {
+          ...probe,
+          kind: "response" as const,
+          status: res.status,
+          ok: res.ok && buf.byteLength > 0,
+          bytes: buf.byteLength,
+          contentType: res.contentType,
+          latencyMs: res.latencyMs,
+        };
+      }
       return {
         ...probe,
-        status: response.status,
-        ok: response.ok && buf.byteLength > 0,
-        bytes: buf.byteLength,
-        contentType,
-        latencyMs,
+        kind: res.kind,
+        ok: false,
+        message: res.message,
+        latencyMs: res.latencyMs,
       };
     })
   );
 
-  for (let i = 0; i < AUDIO_PROBES.length; i += 1) {
-    const probe = AUDIO_PROBES[i];
-    const settled = results[i];
-    if (settled.status === "fulfilled") {
-      const r = settled.value;
-      raw[probe.key] = r;
+  for (const r of results) {
+    raw[r.key] = r;
+    if (r.kind === "response") {
       if (r.ok) {
         const isAudio = r.contentType.includes("audio");
         metrics.push({
-          label: probe.label,
+          label: r.label,
           value: `200 (${formatByteSize(r.bytes)})`,
           tone: isAudio ? "ok" : "warn",
         });
@@ -2032,52 +2704,56 @@ export async function runAudioCheck(
           issues.push({
             checkId: "audio",
             severity: "warn",
-            title: `${probe.label} returned non-audio content-type`,
-            cause: `${probe.url} responded with "${r.contentType}".`,
+            errorType: "AUDIO",
+            url: r.url,
+            title: `${r.label} returned non-audio content-type`,
+            cause: `${r.url} responded with "${r.contentType}".`,
             fix: "Ensure the route handler sets Content-Type: audio/mpeg.",
           });
         }
         onLog({
           scope: CHECK_META.audio.scope,
           level: isAudio ? "ok" : "warn",
-          message: `GET ${probe.url} → 200 (${formatByteSize(r.bytes)}, ${r.contentType})`,
+          message: `GET ${r.url} → 200 (${formatByteSize(r.bytes)}, ${r.contentType})`,
           latencyMs: r.latencyMs,
         });
       } else {
         metrics.push({
-          label: probe.label,
+          label: r.label,
           value: `HTTP ${r.status}`,
           tone: "fail",
         });
         issues.push({
           checkId: "audio",
           severity: "fail",
-          title: `${probe.label} unavailable (${r.status})`,
-          cause: `GET ${probe.url} returned status ${r.status} (${r.bytes} B).`,
+          errorType: "AUDIO",
+          url: r.url,
+          title: `${r.label} unavailable (${r.status})`,
+          cause: `GET ${r.url} returned status ${r.status} (${r.bytes} B).`,
           fix: "Confirm shared/assets/audio/*.mp3 exists and Next.js voice/audio route handlers are deployed.",
         });
         onLog({
           scope: CHECK_META.audio.scope,
           level: "error",
-          message: `GET ${probe.url} → HTTP ${r.status}`,
+          message: `GET ${r.url} → HTTP ${r.status}`,
           latencyMs: r.latencyMs,
         });
       }
     } else {
-      const reason = describeFetchError(settled.reason);
-      raw[probe.key] = { error: reason };
-      metrics.push({ label: probe.label, value: "Error", tone: "fail" });
+      metrics.push({ label: r.label, value: "Error", tone: "fail" });
       issues.push({
         checkId: "audio",
         severity: "fail",
-        title: `${probe.label} fetch failed`,
-        cause: reason,
+        errorType: r.kind === "cors" ? "CORS" : "AUDIO",
+        url: r.url,
+        title: `${r.label} fetch failed`,
+        cause: r.message,
         fix: "Verify the web server is serving local /voice and /api/audio routes.",
       });
       onLog({
         scope: CHECK_META.audio.scope,
         level: "error",
-        message: `GET ${probe.url} failed: ${reason}`,
+        message: `GET ${r.url} [${r.kind.toUpperCase()}]: ${r.message}`,
       });
     }
   }
