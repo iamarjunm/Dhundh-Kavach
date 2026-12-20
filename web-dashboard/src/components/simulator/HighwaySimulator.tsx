@@ -71,9 +71,11 @@ const ROAD_SCROLL_PX_PER_M = 3.8;
 interface ActiveBannerState {
   clipKey: string;
   clipUrl?: string;
-  advisedSpeedKmh?: number;
-  timeToHazardS?: number;
-  marginRatio?: number;
+  // Null for a stopped vehicle: these are infinite, and JSON cannot carry
+  // Infinity. Guard with `!= null`, never `!== undefined`.
+  advisedSpeedKmh?: number | null;
+  timeToHazardS?: number | null;
+  marginRatio?: number | null;
   manualKind?: ManualKind;
   urgency: AlertUrgency;
   sourceVid: string;
@@ -427,9 +429,9 @@ export function HighwaySimulator({
       sourceVid: string;
       clipKey: string;
       clipUrl?: string;
-      advisedSpeedKmh?: number;
-      timeToHazardS?: number;
-      marginRatio?: number;
+      advisedSpeedKmh?: number | null;
+      timeToHazardS?: number | null;
+      marginRatio?: number | null;
       urgency: AlertUrgency;
       reachedVids: string[];
       manualKind?: ManualKind;
@@ -1824,25 +1826,25 @@ export function HighwaySimulator({
                   {activeBanner.stageLabel}
                 </span>
               )}
-              {activeBanner.advisedSpeedKmh !== undefined && (
+              {activeBanner.advisedSpeedKmh != null && (
                 <span
                   className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${bannerTheme.chip}`}
                 >
                   Ease to {Math.round(activeBanner.advisedSpeedKmh)} km/h
-                  {activeBanner.timeToHazardS !== undefined
+                  {activeBanner.timeToHazardS != null
                     ? ` · ${activeBanner.timeToHazardS.toFixed(1)}s`
                     : ""}
                 </span>
               )}
-              {activeBanner.advisedSpeedKmh === undefined &&
-                activeBanner.timeToHazardS !== undefined && (
+              {activeBanner.advisedSpeedKmh == null &&
+                activeBanner.timeToHazardS != null && (
                   <span
                     className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${bannerTheme.chip}`}
                   >
                     {activeBanner.timeToHazardS.toFixed(1)}s
                   </span>
                 )}
-              {activeBanner.marginRatio !== undefined && (
+              {activeBanner.marginRatio != null && (
                 <span
                   className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${bannerTheme.chip}`}
                 >

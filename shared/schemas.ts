@@ -229,10 +229,15 @@ export interface AlertFrame {
   // Protocol v1.2 additive audio & stopping-physics fields
   clipUrl?: string;
   lang?: DriverLanguage;
-  marginRatio?: number;
-  timeToHazardS?: number;
-  advisedSpeedKmh?: number;
-  safeSpeedKmh?: number;
+  /**
+   * Null when the vehicle is stopped: time-to-hazard and stopping margin are
+   * infinite, and JSON cannot carry Infinity. Guard with `!= null`, never
+   * `!== undefined` — null passes that check and reaches .toFixed().
+   */
+  marginRatio?: number | null;
+  timeToHazardS?: number | null;
+  advisedSpeedKmh?: number | null;
+  safeSpeedKmh?: number | null;
   safeSpeedBasis?: SafeSpeedBasis;
   roadClass?: RoadClass;
   onCurve?: boolean;
@@ -382,13 +387,13 @@ export interface SimAlertEntry {
   confidence: number;
   manualKind?: ManualKind;
   clipUrl?: string;
-  advisedSpeedKmh?: number;
-  timeToHazardS?: number;
-  marginRatio?: number;
+  advisedSpeedKmh?: number | null;
+  timeToHazardS?: number | null;
+  marginRatio?: number | null;
   onCurve?: boolean;
   roadClass?: RoadClass;
   cornerLimited?: boolean;
-  safeSpeedKmh?: number;
+  safeSpeedKmh?: number | null;
   safeSpeedBasis?: SafeSpeedBasis;
 }
 

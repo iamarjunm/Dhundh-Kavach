@@ -156,6 +156,15 @@ export async function intake(report, reporter) {
  * Who is behind this hazard, travelling toward it, and should be told?
  * Pure: takes a vehicle list, so the live path and the simulator share it.
  */
+/**
+ * A number the wire can carry, or null.
+ * Infinity and NaN both serialise to null in JSON without saying so, which
+ * leaves the client holding a null where its type promised a number.
+ */
+function finite(n, dp) {
+  return Number.isFinite(n) ? Number(n.toFixed(dp)) : null;
+}
+
 export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
   // In fog the warning has to reach further: the driver cannot see what they
   // are about to need to stop for.
@@ -202,9 +211,13 @@ export function recipientsFrom(vehicles, hazard, reporter, visibilityM = null) {
       bearingDeg: Number(geo.bearingDeg(v.lat, v.lon, hazard.lat, hazard.lon).toFixed(1)),
       bucket: geo.bucketFor(distanceM, CONFIG.distanceBuckets),
       urgency: stop.urgencyFor(distanceM, v.speed, cls, hazard.kind, hazard.confidence ?? 0.5, R),
-      marginRatio: Number(stop.stoppingMargin(distanceM, v.speed, cls, R).toFixed(2)),
-      timeToHazardS: Number(stop.timeToHazardS(distanceM, v.speed).toFixed(1)),
-      advisedSpeedKmh: Math.round(stop.advisedSpeedMs(distanceM, v.speed, cls, R) * 3.6),
+      marginRatio: finite(stop.stoppingMargin(distanceM, v.speed, cls, R), 2),
+      // Infinity when the vehicle is stopped, and JSON turns that into null
+      // silently. Sent as a deliberate null instead, so a client reading it
+      // sees a value that is genuinely absent rather than a number it can do
+      // arithmetic on.
+      timeToHazardS: finite(stop.timeToHazardS(distanceM, v.speed), 1),
+      advisedSpeedKmh: finite(stop.advisedSpeedMs(distanceM, v.speed, cls, R) * 3.6, 0),
       onCurve: Number.isFinite(R) && R < CONFIG.curveRadiusM,
       roadClass: road.classify(R),
       cornerLimited: veh.cornerLimited(v.speed, R, cls, null),

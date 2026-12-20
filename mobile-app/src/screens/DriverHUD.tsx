@@ -556,8 +556,8 @@ export function DriverHUD(): React.JSX.Element {
     const isAdvisory = activeAlert.urgency === "advisory";
 
     const hasPhysicsChips =
-      activeAlert.advisedSpeedKmh !== undefined ||
-      activeAlert.timeToHazardS !== undefined ||
+      activeAlert.advisedSpeedKmh != null ||
+      activeAlert.timeToHazardS != null ||
       activeAlert.cornerLimited === true ||
       activeAlert.onCurve === true;
 
@@ -596,7 +596,7 @@ export function DriverHUD(): React.JSX.Element {
 
         {hasPhysicsChips && (
           <View style={styles.alertPhysicsRow}>
-            {activeAlert.advisedSpeedKmh !== undefined && (
+            {activeAlert.advisedSpeedKmh != null && (
               <View style={styles.alertPhysicsChip}>
                 <Ionicons name="speedometer-outline" size={11} color="#FFFFFF" />
                 <Text style={styles.alertPhysicsText} numberOfLines={1}>
@@ -605,7 +605,7 @@ export function DriverHUD(): React.JSX.Element {
                 </Text>
               </View>
             )}
-            {activeAlert.timeToHazardS !== undefined && (
+            {activeAlert.timeToHazardS != null && (
               <View style={styles.alertPhysicsChip}>
                 <Ionicons name="timer-outline" size={11} color="#FFFFFF" />
                 <Text style={styles.alertPhysicsText} numberOfLines={1}>
