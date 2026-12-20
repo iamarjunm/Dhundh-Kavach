@@ -11,6 +11,13 @@ export const CONFIG = {
   brakeMinDurationMs: 400,
   crashThresholdMs2: 39.0,
   stoppedSeconds: 20,
+  // A vehicle that has not been moving cannot brake hard or crash, whatever
+  // the accelerometer says. Gating on current speed would be wrong — a real
+  // crash stops you, so speed reads zero at the moment it matters — so the
+  // gate is the fastest the phone has gone recently. A handled phone on a
+  // table never passes it; a car that was doing eighty two seconds ago does.
+  hazardMinRecentSpeedMs: 5.5,      // 20 km/h
+  hazardRecentSpeedWindowMs: 20000, // how far back "recently" reaches
 
   // Alerting
   alertRadiusM: 1000,

@@ -62,7 +62,6 @@ const MIN_GPS_SPEED_DROP_MS = 6.94; // 25 km/h considerable drop
 const MIN_GPS_DECEL_MS2 = 3.2; // rapid deceleration threshold (m/s^2)
 const GPS_SPEED_HISTORY_WINDOW_MS = 6_000;
 const GPS_DECEL_LOOKBACK_MS = 4_500;
-const ACCEL_BRAKE_MIN_SPEED_MS = 5.5; // 20 km/h gate on accel brake (crash stays ungated)
 const STOPPED_SPEED_THRESHOLD_MS = 1.0; // 3.6 km/h
 
 export interface LiveTelemetry {
@@ -218,6 +217,9 @@ export class BackgroundLocationService {
   private gravityEstimate: { x: number; y: number; z: number } | null = null;
   private brakeWindowStartMs: number | null = null;
   private brakeWindowPeakMs2 = 0;
+  /** Fastest speed seen recently, and when. Gates hazard detection. */
+  private recentMaxSpeedMs = 0;
+  private recentMaxSpeedAt = 0;
   private brakeWindowEmitted = false;
   private activePingIntervalMs: number = DEFAULT_SERVER_CONFIG.pingIntervalMs;
 
@@ -579,6 +581,21 @@ export class BackgroundLocationService {
       } else {
         heading = this.lastGoodHeading;
       }
+    }
+
+    // Hold the fastest recent speed so a crash is still detectable after the
+    // impact has brought the vehicle to a stop, while a phone that has simply
+    // been picked up and waved never qualifies.
+    const speedNow = Date.now();
+    if (speed >= this.recentMaxSpeedMs) {
+      this.recentMaxSpeedMs = speed;
+      this.recentMaxSpeedAt = speedNow;
+    } else if (
+      speedNow - this.recentMaxSpeedAt >
+      this.wsClient.getConfig().hazardRecentSpeedWindowMs
+    ) {
+      this.recentMaxSpeedMs = speed;
+      this.recentMaxSpeedAt = speedNow;
     }
 
     const updatedTelemetry: LiveTelemetry = {
@@ -1070,6 +1087,10 @@ export class BackgroundLocationService {
     this.brakeWindowStartMs = null;
     this.brakeWindowPeakMs2 = 0;
     this.brakeWindowEmitted = false;
+    // Starting a new session must not inherit the last one's speed, or the
+    // first shake after stopping would read as a crash.
+    this.recentMaxSpeedMs = 0;
+    this.recentMaxSpeedAt = 0;
   }
 
   private handleAccelerometerSample(sample: AccelerometerMeasurement): void {
@@ -1101,7 +1122,15 @@ export class BackgroundLocationService {
     const config = this.wsClient.getConfig();
     const now = Date.now();
 
-    if (linearMagMs2 >= config.crashThresholdMs2) {
+    // A phone that has not been in a moving vehicle recently cannot have been
+    // in a crash, however hard it is shaken. Checked against the fastest
+    // recent speed rather than the current one, because a real crash brings
+    // the vehicle to a stop before this runs.
+    const movedRecently =
+      this.recentMaxSpeedMs >= config.hazardMinRecentSpeedMs &&
+      now - this.recentMaxSpeedAt <= config.hazardRecentSpeedWindowMs;
+
+    if (linearMagMs2 >= config.crashThresholdMs2 && movedRecently) {
       if (now - this.lastHazardEmittedAt >= HAZARD_COOLDOWN_MS) {
         const peak = Number(Math.min(80, linearMagMs2).toFixed(2));
         this.emitCrashHazard(peak, ACCEL_UPDATE_INTERVAL_MS, "Accelerometer crash spike");
@@ -1112,12 +1141,9 @@ export class BackgroundLocationService {
       return;
     }
 
-    // Gate accelerometer brake triggers on moving highway speed (>= 20 km/h) so
-    // creeping (e.g. 5→1 km/h) or phone handling never creates false alarms.
-    // Crash detection above remains ungated.
-    const isMovingFastEnoughForBrake =
-      this.state.hasGpsFix &&
-      this.state.telemetry.speed >= ACCEL_BRAKE_MIN_SPEED_MS;
+    // Same gate for braking, from the same server-driven threshold, so the two
+    // cannot drift apart. Creeping traffic and phone handling are both excluded.
+    const isMovingFastEnoughForBrake = this.state.hasGpsFix && movedRecently;
 
     if (linearMagMs2 >= config.brakeThresholdMs2 && isMovingFastEnoughForBrake) {
       if (this.brakeWindowStartMs === null) {

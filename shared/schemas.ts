@@ -60,6 +60,14 @@ export interface ServerConfig {
   brakeThresholdMs2: number;
   brakeMinDurationMs: number;
   crashThresholdMs2: number;
+  /**
+   * A vehicle that has not been moving cannot brake hard or crash. Gated on
+   * the fastest the phone has gone within hazardRecentSpeedWindowMs, not on
+   * current speed — a real crash stops you, so current speed reads zero at
+   * exactly the moment the check matters.
+   */
+  hazardMinRecentSpeedMs: number;
+  hazardRecentSpeedWindowMs: number;
   stoppedSeconds: number;
   alertRadiusM: number;
   headingToleranceDeg: number;
@@ -81,6 +89,8 @@ export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   brakeThresholdMs2: 5.5,
   brakeMinDurationMs: 400,
   crashThresholdMs2: 39.0,
+  hazardMinRecentSpeedMs: 5.5,
+  hazardRecentSpeedWindowMs: 20000,
   stoppedSeconds: 20,
   alertRadiusM: 1000,
   headingToleranceDeg: 35,
