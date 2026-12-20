@@ -17,11 +17,15 @@
       "infoPlist": {
         "UIBackgroundModes": [
           "location",
+          "audio",
+          "location",
           "audio"
         ],
         "NSLocationWhenInUseUsageDescription": "Dhundh Kavach streams GPS speed and coordinates to warn nearby drivers in dense fog.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "Dhundh Kavach monitors road hazards and broadcasts sudden braking even when your screen is locked."
-      }
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Dhundh Kavach monitors road hazards and broadcasts sudden braking even when your screen is locked.",
+        "ITSAppUsesNonExemptEncryption": false
+      },
+      "bundleIdentifier": "com.iamarjun.m.dhundhkavach"
     },
     "android": {
       "adaptiveIcon": {
@@ -35,7 +39,13 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_LOCATION",
         "POST_NOTIFICATIONS"
-      ]
+      ],
+      "package": "com.iamarjun.m.dhundhkavach"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "495e7b4d-66d6-439f-a4a3-bb9934e9c1f3"
+      }
     }
   }
 }

@@ -40,10 +40,8 @@ export default function DashboardShell() {
     controlTelemetryHealth,
     controlSignalBars,
     controlLogs,
-    includeSim,
     driverLang,
     setDriverLang,
-    setIncludeSim,
     updateBbox,
     reconnectControl,
     simStatus,
@@ -241,8 +239,6 @@ export default function DashboardShell() {
               fleetAgeSec={fleetAgeSec}
               telemetryHealth={controlTelemetryHealth}
               signalBars={controlSignalBars}
-              includeSim={includeSim}
-              onToggleIncludeSim={setIncludeSim}
               onSubscribeBbox={updateBbox}
               onReconnect={reconnectControl}
             />

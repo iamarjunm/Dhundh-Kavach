@@ -1,4 +1,4 @@
-import { Platform } from "react-native";
+import { AppState, Platform, type NativeEventSubscription } from "react-native";
 import * as Location from "expo-location";
 import * as Notifications from "expo-notifications";
 import { Accelerometer, type AccelerometerMeasurement } from "expo-sensors";
@@ -57,6 +57,13 @@ const HEADING_FREEZE_SPEED_MS = 2.8;
 const STAGE2_CONFIRM_DELAY_MS = 1_400;
 const STAGE2_GPS_SPEED_DROP_MS = 2.0; // ~7.2 km/h drop confirms hard braking
 const GPS_STALE_TIMEOUT_MS = 10_000;
+const MIN_HIGHWAY_CRUISE_MS = 10.0; // 36 km/h — ignores 5→1 km/h creeping
+const MIN_GPS_SPEED_DROP_MS = 6.94; // 25 km/h considerable drop
+const MIN_GPS_DECEL_MS2 = 3.2; // rapid deceleration threshold (m/s^2)
+const GPS_SPEED_HISTORY_WINDOW_MS = 6_000;
+const GPS_DECEL_LOOKBACK_MS = 4_500;
+const ACCEL_BRAKE_MIN_SPEED_MS = 5.5; // 20 km/h gate on accel brake (crash stays ungated)
+const STOPPED_SPEED_THRESHOLD_MS = 1.0; // 3.6 km/h
 
 export interface LiveTelemetry {
   lat: number;
@@ -190,6 +197,7 @@ export class BackgroundLocationService {
   private locationWatchSub: Location.LocationSubscription | null = null;
   private accelSub: SensorSubscription | null = null;
   private notificationResponseSub: Notifications.EventSubscription | null = null;
+  private appStateSub: NativeEventSubscription | null = null;
   private notificationsInitialized = false;
   private readonly stage2Timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -201,6 +209,10 @@ export class BackgroundLocationService {
   private lastPlayedAlertAt = 0;
   private lastGpsFixAt: number | null = null;
   private lastNotificationOfflineState: boolean | null = null;
+  private speedHistory: Array<{ t: number; speedMs: number }> = [];
+  private wasCruisingAtHighwaySpeed = false;
+  private stoppedSinceMs: number | null = null;
+  private stoppedHazardSentForCurrentStop = false;
 
   // Low-pass gravity filter state (in m/s^2)
   private gravityEstimate: { x: number; y: number; z: number } | null = null;
@@ -321,6 +333,11 @@ export class BackgroundLocationService {
     });
 
     this.ensureNotificationResponseListener();
+    this.appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && this.state.isDriving) {
+        this.wsClient.ensureConnected();
+      }
+    });
   }
 
   public getState(): BackgroundLocationState {
@@ -423,6 +440,7 @@ export class BackgroundLocationService {
     this.lastPlayedAlertAt = 0;
     this.lastGpsFixAt = null;
     this.lastNotificationOfflineState = null;
+    this.resetSpeedDropState();
     this.resetAccelerometerState();
 
     this.updateState({
@@ -447,9 +465,11 @@ export class BackgroundLocationService {
 
     this.wsClient.connect();
 
-    await this.setupPersistentNotification();
-    await this.startLocationTracking();
-    await this.startAccelerometerMonitoring();
+    await Promise.allSettled([
+      this.setupPersistentNotification(),
+      this.startLocationTracking(),
+      this.startAccelerometerMonitoring(),
+    ]);
     this.startCadenceInterval();
   }
 
@@ -469,6 +489,7 @@ export class BackgroundLocationService {
     this.lastPlayedAlertAt = 0;
     this.lastGpsFixAt = null;
     this.lastNotificationOfflineState = null;
+    this.resetSpeedDropState();
     this.resetAccelerometerState();
 
     this.updateState({
@@ -587,6 +608,8 @@ export class BackgroundLocationService {
     }
 
     const now = Date.now();
+    this.evaluateGpsSpeedDropAndStop(fixTime, speed, updatedTelemetry, config);
+
     const elapsedMs = now - this.lastPingSentAt;
     const movedM = this.lastPingPosition
       ? haversineDistanceM(
@@ -610,6 +633,10 @@ export class BackgroundLocationService {
     if (this.notificationResponseSub) {
       this.notificationResponseSub.remove();
       this.notificationResponseSub = null;
+    }
+    if (this.appStateSub) {
+      this.appStateSub.remove();
+      this.appStateSub = null;
     }
     this.listeners.clear();
   }
@@ -768,6 +795,48 @@ export class BackgroundLocationService {
       const config = this.wsClient.getConfig();
       const watchIntervalMs = Math.max(500, Math.min(1_000, config.pingIntervalMs));
 
+      // Seed compass heading immediately so stationary/indoor phones can still receive alerts.
+      void Location.getHeadingAsync()
+        .then((h) => {
+          if (this.lastGoodHeading !== null || !this.state.isDriving) return;
+          const candidate =
+            typeof h.trueHeading === "number" &&
+            Number.isFinite(h.trueHeading) &&
+            h.trueHeading >= 0 &&
+            h.trueHeading < 360
+              ? h.trueHeading
+              : typeof h.magHeading === "number" &&
+                  Number.isFinite(h.magHeading) &&
+                  h.magHeading >= 0 &&
+                  h.magHeading < 360
+                ? h.magHeading
+                : null;
+          if (candidate !== null) {
+            this.lastGoodHeading = normalizeHeading(candidate);
+          }
+        })
+        .catch(() => {});
+
+      // Immediately emit cached position so the phone appears on the live map in < 1s.
+      void Location.getLastKnownPositionAsync({ maxAge: 120_000 })
+        .then((lastKnown) => {
+          if (lastKnown && this.state.isDriving) {
+            void this.handleIncomingLocations([lastKnown]);
+          }
+        })
+        .catch(() => {});
+
+      // Fast balanced fix in parallel while high-accuracy navigation watch locks.
+      void Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      })
+        .then((pos) => {
+          if (pos && this.state.isDriving) {
+            void this.handleIncomingLocations([pos]);
+          }
+        })
+        .catch(() => {});
+
       this.locationWatchSub = await Location.watchPositionAsync(
         {
           accuracy: Location.Accuracy.BestForNavigation,
@@ -868,6 +937,134 @@ export class BackgroundLocationService {
     this.resetAccelerometerState();
   }
 
+  private resetSpeedDropState(): void {
+    this.speedHistory = [];
+    this.wasCruisingAtHighwaySpeed = false;
+    this.stoppedSinceMs = null;
+    this.stoppedHazardSentForCurrentStop = false;
+  }
+
+  private evaluateGpsSpeedDropAndStop(
+    now: number,
+    speedMs: number,
+    snapshot: LiveTelemetry,
+    config: ServerConfig
+  ): void {
+    this.speedHistory.push({ t: now, speedMs });
+    this.speedHistory = this.speedHistory.filter(
+      (sample) => now - sample.t <= GPS_SPEED_HISTORY_WINDOW_MS
+    );
+
+    if (speedMs >= MIN_HIGHWAY_CRUISE_MS) {
+      this.wasCruisingAtHighwaySpeed = true;
+    }
+
+    // 1. Rapid, considerable highway speed drop (e.g. 40–60+ km/h -> sharp slow/stop)
+    let peakSample: { t: number; speedMs: number } | null = null;
+    for (const sample of this.speedHistory) {
+      if (sample.t >= now) continue;
+      if (now - sample.t > GPS_DECEL_LOOKBACK_MS) continue;
+      if (!peakSample || sample.speedMs > peakSample.speedMs) {
+        peakSample = sample;
+      }
+    }
+
+    if (peakSample && peakSample.speedMs >= MIN_HIGHWAY_CRUISE_MS) {
+      const dropMs = peakSample.speedMs - speedMs;
+      const dtSec = (now - peakSample.t) / 1000;
+      if (
+        dropMs >= MIN_GPS_SPEED_DROP_MS &&
+        dtSec >= 0.5 &&
+        dtSec <= GPS_DECEL_LOOKBACK_MS / 1000
+      ) {
+        const decelMs2 = dropMs / dtSec;
+        if (
+          decelMs2 >= MIN_GPS_DECEL_MS2 &&
+          now - this.lastHazardEmittedAt >= HAZARD_COOLDOWN_MS
+        ) {
+          const reactionWindowMs = config.reactionWindowMs ?? 8_000;
+          if (
+            this.lastPlayedAlertHazardId &&
+            now - this.lastPlayedAlertAt < reactionWindowMs
+          ) {
+            this.lastHazardEmittedAt = now;
+            const cell = formatCellId(snapshot.lat, snapshot.lon);
+            const sent = this.wsClient.sendReaction({
+              hazardId: this.lastPlayedAlertHazardId,
+              cell,
+            });
+            this.updateState({
+              lastHazardNotice: sent
+                ? `Reaction recorded (${this.lastPlayedAlertHazardId.slice(0, 8)})`
+                : "Speed drop suppressed inside reaction window",
+            });
+          } else {
+            const peak = Number(
+              Math.min(80, Math.max(config.brakeThresholdMs2, decelMs2)).toFixed(2)
+            );
+            const durationMs = Math.round(dtSec * 1000);
+            const sent = this.wsClient.sendHazard({
+              clientEventId: generateUuidV4(),
+              kind: "brake",
+              lat: Number(snapshot.lat.toFixed(6)),
+              lon: Number(snapshot.lon.toFixed(6)),
+              heading: snapshot.heading,
+              speed: Number(Math.max(0, speedMs).toFixed(2)),
+              peak,
+              durationMs,
+              gpsConfirmed: true,
+              detectedAt: now,
+            });
+            this.lastHazardEmittedAt = now;
+            this.speedHistory = [{ t: now, speedMs }];
+            const fromKmh = Math.round(peakSample.speedMs * 3.6);
+            const toKmh = Math.round(speedMs * 3.6);
+            this.updateState({
+              queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+              lastHazardNotice: sent
+                ? `Rapid drop ${fromKmh}→${toKmh} km/h sent (GPS-confirmed)`
+                : `Rapid drop ${fromKmh}→${toKmh} km/h queued offline`,
+            });
+          }
+        }
+      }
+    }
+
+    // 2. Came to a stop after highway cruising
+    if (this.wasCruisingAtHighwaySpeed && speedMs <= STOPPED_SPEED_THRESHOLD_MS) {
+      if (this.stoppedSinceMs === null) {
+        this.stoppedSinceMs = now;
+      }
+      if (
+        !this.stoppedHazardSentForCurrentStop &&
+        now - this.stoppedSinceMs >= config.stoppedSeconds * 1000 &&
+        now - this.lastHazardEmittedAt >= HAZARD_COOLDOWN_MS
+      ) {
+        this.stoppedHazardSentForCurrentStop = true;
+        this.lastHazardEmittedAt = now;
+        const sent = this.wsClient.sendHazard({
+          clientEventId: generateUuidV4(),
+          kind: "stopped",
+          lat: Number(snapshot.lat.toFixed(6)),
+          lon: Number(snapshot.lon.toFixed(6)),
+          heading: snapshot.heading,
+          speed: Number(Math.max(0, speedMs).toFixed(2)),
+          gpsConfirmed: true,
+          detectedAt: now,
+        });
+        this.updateState({
+          queuedHazardsCount: this.wsClient.getQueuedHazardsCount(),
+          lastHazardNotice: sent
+            ? "Stopped vehicle alert sent"
+            : "Stopped vehicle alert queued offline",
+        });
+      }
+    } else if (speedMs > 4.0) {
+      this.stoppedSinceMs = null;
+      this.stoppedHazardSentForCurrentStop = false;
+    }
+  }
+
   private resetAccelerometerState(): void {
     this.gravityEstimate = null;
     this.brakeWindowStartMs = null;
@@ -915,7 +1112,14 @@ export class BackgroundLocationService {
       return;
     }
 
-    if (linearMagMs2 >= config.brakeThresholdMs2) {
+    // Gate accelerometer brake triggers on moving highway speed (>= 20 km/h) so
+    // creeping (e.g. 5→1 km/h) or phone handling never creates false alarms.
+    // Crash detection above remains ungated.
+    const isMovingFastEnoughForBrake =
+      this.state.hasGpsFix &&
+      this.state.telemetry.speed >= ACCEL_BRAKE_MIN_SPEED_MS;
+
+    if (linearMagMs2 >= config.brakeThresholdMs2 && isMovingFastEnoughForBrake) {
       if (this.brakeWindowStartMs === null) {
         this.brakeWindowStartMs = now;
         this.brakeWindowPeakMs2 = linearMagMs2;

@@ -1,7 +1,8 @@
 import { kmhToMs } from "@dhundh-kavach/shared";
 
-export const WSS_URL =
-  process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || "ws://localhost:8080";
+export const WSS_URL = (
+  process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || ""
+).trim();
 
 export const MIN_VISIBILITY_M = 15;
 export const MAX_VISIBILITY_M = 150;
@@ -77,7 +78,7 @@ export const DEFAULT_CONVOY_VEHICLES = [
   {
     carNumber: 3,
     vid: "c03",
-    label: "Car 3 • Express Bus",
+    label: "Car 3 • Sedan",
     shortLabel: "c03 • Car 3",
     role: "CONVOY" as const,
     lane: 1 as const,
@@ -97,7 +98,7 @@ export const DEFAULT_CONVOY_VEHICLES = [
   {
     carNumber: 5,
     vid: "c05",
-    label: "Car 5 • Freight Rig",
+    label: "Car 5 • Tail Sedan",
     shortLabel: "c05 • Car 5",
     role: "TAIL" as const,
     lane: 0 as const,

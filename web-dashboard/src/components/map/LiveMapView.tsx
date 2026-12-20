@@ -44,16 +44,14 @@ import {
   CORRIDOR_CENTER,
   CORRIDOR_DEFAULT_ZOOM,
   DEFAULT_CONTROL_BBOX,
+  MAP_PROVIDER,
   WSS_URL,
   clampBboxToLimit,
-  getAmazonLocationStyleUrl,
+  getActiveMapStyleUrl,
 } from "./config";
 import {
-  CORRIDOR_MILESTONES,
-  buildCorridorLineGeoJson,
   buildFogZonesGeoJson,
   buildGridGeoJson,
-  buildYamunaRiverGeoJson,
   formatCardinalHeading,
 } from "./corridorData";
 import styles from "./LiveMapView.module.css";
@@ -76,13 +74,6 @@ interface CartographyPalette {
   bg: string;
   grid: string;
   gridOpacity: number;
-  river: string;
-  riverOpacity: number;
-  casing: string;
-  casingOpacity: number;
-  road: string;
-  dash: string;
-  dashOpacity: number;
   fogStroke: string;
   fogStrokeOpacity: number;
 }
@@ -93,13 +84,6 @@ function getCartographyPalette(mode: MapThemeMode): CartographyPalette {
       bg: "#080d18",
       grid: "#1e293b",
       gridOpacity: 0.75,
-      river: "#1d4ed8",
-      riverOpacity: 0.65,
-      casing: "#0f172a",
-      casingOpacity: 0.95,
-      road: "#64748b",
-      dash: "#cbd5e1",
-      dashOpacity: 0.7,
       fogStroke: "#f59e0b",
       fogStrokeOpacity: 0.4,
     };
@@ -109,13 +93,6 @@ function getCartographyPalette(mode: MapThemeMode): CartographyPalette {
     bg: "#eef2f6",
     grid: "#cbd5e1",
     gridOpacity: 0.7,
-    river: "#93c5fd",
-    riverOpacity: 0.75,
-    casing: "#ffffff",
-    casingOpacity: 0.95,
-    road: "#334155",
-    dash: "#e2e8f0",
-    dashOpacity: 0.9,
     fogStroke: "#d97706",
     fogStrokeOpacity: 0.28,
   };
@@ -149,25 +126,6 @@ function applyCorridorTheme(map: maplibregl.Map, mode: MapThemeMode): void {
   if (map.getLayer("dk-grid-line")) {
     map.setPaintProperty("dk-grid-line", "line-color", palette.grid);
     map.setPaintProperty("dk-grid-line", "line-opacity", palette.gridOpacity);
-  }
-  if (map.getLayer("dk-river-line")) {
-    map.setPaintProperty("dk-river-line", "line-color", palette.river);
-    map.setPaintProperty("dk-river-line", "line-opacity", palette.riverOpacity);
-  }
-  if (map.getLayer("dk-corridor-glow")) {
-    map.setPaintProperty("dk-corridor-glow", "line-color", palette.casing);
-    map.setPaintProperty(
-      "dk-corridor-glow",
-      "line-opacity",
-      palette.casingOpacity
-    );
-  }
-  if (map.getLayer("dk-corridor-road")) {
-    map.setPaintProperty("dk-corridor-road", "line-color", palette.road);
-  }
-  if (map.getLayer("dk-corridor-dash")) {
-    map.setPaintProperty("dk-corridor-dash", "line-color", palette.dash);
-    map.setPaintProperty("dk-corridor-dash", "line-opacity", palette.dashOpacity);
   }
   if (map.getLayer("dk-fog-circles")) {
     map.setPaintProperty(
@@ -423,72 +381,6 @@ function ensureCorridorLayers(
     });
   }
 
-  if (!map.getSource("dk-river")) {
-    map.addSource("dk-river", {
-      type: "geojson",
-      data: buildYamunaRiverGeoJson(),
-    });
-    map.addLayer({
-      id: "dk-river-line",
-      type: "line",
-      source: "dk-river",
-      paint: {
-        "line-color": palette.river,
-        "line-width": 5,
-        "line-opacity": palette.riverOpacity,
-      },
-    });
-  }
-
-  if (!map.getSource("dk-corridor")) {
-    map.addSource("dk-corridor", {
-      type: "geojson",
-      data: buildCorridorLineGeoJson(),
-    });
-    map.addLayer({
-      id: "dk-corridor-glow",
-      type: "line",
-      source: "dk-corridor",
-      layout: {
-        "line-cap": "round",
-        "line-join": "round",
-      },
-      paint: {
-        "line-color": palette.casing,
-        "line-width": 10,
-        "line-opacity": palette.casingOpacity,
-      },
-    });
-    map.addLayer({
-      id: "dk-corridor-road",
-      type: "line",
-      source: "dk-corridor",
-      layout: {
-        "line-cap": "round",
-        "line-join": "round",
-      },
-      paint: {
-        "line-color": palette.road,
-        "line-width": 5,
-      },
-    });
-    map.addLayer({
-      id: "dk-corridor-dash",
-      type: "line",
-      source: "dk-corridor",
-      layout: {
-        "line-cap": "round",
-        "line-join": "round",
-      },
-      paint: {
-        "line-color": palette.dash,
-        "line-width": 1.5,
-        "line-dasharray": [2, 2],
-        "line-opacity": palette.dashOpacity,
-      },
-    });
-  }
-
   if (!map.getSource("dk-fog-zones")) {
     map.addSource("dk-fog-zones", {
       type: "geojson",
@@ -738,9 +630,15 @@ export function LiveMapView({
   const isExternallyManaged = externalStatus !== undefined;
   const effectiveWssUrl = wssUrl ?? WSS_URL;
 
-  const amazonStyleUrl = useMemo(() => getAmazonLocationStyleUrl(), []);
-  const [tileMode, setTileMode] = useState<"AWS_LIVE" | "OFFLINE_VECTOR">(
-    amazonStyleUrl ? "AWS_LIVE" : "OFFLINE_VECTOR"
+  const amazonStyleUrl = useMemo(() => getActiveMapStyleUrl("light"), []);
+  const [tileMode, setTileMode] = useState<
+    "MAPLIBRE_PUBLIC" | "AWS_LIVE" | "OFFLINE_VECTOR"
+  >(
+    MAP_PROVIDER === "maplibre"
+      ? "MAPLIBRE_PUBLIC"
+      : amazonStyleUrl
+        ? "AWS_LIVE"
+        : "OFFLINE_VECTOR"
   );
   const [showFogOverlay, setShowFogOverlay] = useState<boolean>(true);
 
@@ -750,7 +648,6 @@ export function LiveMapView({
   const [localLastFleetAt, setLocalLastFleetAt] = useState<number | null>(null);
   const [localTickMs, setLocalTickMs] = useState<number>(0);
   const [localLogs, setLocalLogs] = useState<MapEventLogEntry[]>([]);
-  const [localIncludeSim, setLocalIncludeSim] = useState<boolean>(false);
 
   const [selectedHazardId, setSelectedHazardId] = useState<string | null>(null);
   const [selectedVehicleIdx, setSelectedVehicleIdx] = useState<number | null>(
@@ -778,8 +675,8 @@ export function LiveMapView({
   const activeLogs: MapEventLogEntry[] = isExternallyManaged
     ? (externalLogs ?? [])
     : localLogs;
-  const activeIncludeSim: boolean =
-    includeSimProp !== undefined ? includeSimProp : localIncludeSim;
+  void includeSimProp;
+  void onToggleIncludeSim;
 
   useEffect(() => {
     if (isExternallyManaged) return;
@@ -862,9 +759,13 @@ export function LiveMapView({
   const mapRef = useRef<maplibregl.Map | null>(null);
   const vehicleMarkersRef = useRef<Map<number, VehicleMarkerRefs>>(new Map());
   const hazardMarkersRef = useRef<Map<string, HazardMarkerRefs>>(new Map());
-  const milestoneMarkersRef = useRef<maplibregl.Marker[]>([]);
   const hasAutoFocusedRealVehicleRef = useRef<boolean>(false);
-  const prevIncludeSimRef = useRef<boolean>(activeIncludeSim);
+  const activeFleetRef = useRef<FleetFrame | null>(activeFleet);
+  const appliedStyleUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeFleetRef.current = activeFleet;
+  }, [activeFleet]);
 
   useEffect(() => {
     const handleFullscreenChange = () => {
@@ -880,7 +781,6 @@ export function LiveMapView({
   const tileModeRef = useRef(tileMode);
   const themeModeRef = useRef<MapThemeMode>(mode);
   const currentBboxRef = useRef<BoundingBox>(DEFAULT_CONTROL_BBOX);
-  const includeSimRef = useRef<boolean>(activeIncludeSim);
   const onSubscribeBboxRef = useRef(onSubscribeBbox);
 
   useEffect(() => {
@@ -892,10 +792,6 @@ export function LiveMapView({
   }, [tileMode]);
 
   useEffect(() => {
-    includeSimRef.current = activeIncludeSim;
-  }, [activeIncludeSim]);
-
-  useEffect(() => {
     onSubscribeBboxRef.current = onSubscribeBbox;
   }, [onSubscribeBbox]);
 
@@ -905,6 +801,7 @@ export function LiveMapView({
   const sidRef = useRef<string | null>(null);
   const helloTimerRef = useRef<number | null>(null);
   const hbIntervalRef = useRef<number | null>(null);
+  const subIntervalRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const backoffAttemptRef = useRef<number>(0);
   const unmountedRef = useRef<boolean>(false);
@@ -924,7 +821,7 @@ export function LiveMapView({
   );
 
   const sendSubscribeFrame = useCallback(
-    (bbox: BoundingBox, includeSimVal: boolean, logIt: boolean) => {
+    (bbox: BoundingBox, logIt: boolean) => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN || !wsReadyRef.current) {
         return;
@@ -934,7 +831,7 @@ export function LiveMapView({
         type: "subscribe",
         bbox: clamped,
         intervalMs: CONTROL_SUBSCRIBE_INTERVAL_MS,
-        includeSim: includeSimVal,
+        includeSim: false,
       };
       try {
         ws.send(JSON.stringify(frame));
@@ -943,7 +840,7 @@ export function LiveMapView({
             direction: "OUT",
             eventType: "SUBSCRIBE",
             title: "Viewport updated",
-            summary: `Subscribed [${clamped[0].toFixed(2)}, ${clamped[1].toFixed(2)} → ${clamped[2].toFixed(2)}, ${clamped[3].toFixed(2)}] · sim ${includeSimVal ? "on" : "off"}`,
+            summary: `Subscribed [${clamped[0].toFixed(2)}, ${clamped[1].toFixed(2)} → ${clamped[2].toFixed(2)}, ${clamped[3].toFixed(2)}]`,
           });
         }
       } catch {
@@ -961,6 +858,10 @@ export function LiveMapView({
     if (hbIntervalRef.current !== null) {
       window.clearInterval(hbIntervalRef.current);
       hbIntervalRef.current = null;
+    }
+    if (subIntervalRef.current !== null) {
+      window.clearInterval(subIntervalRef.current);
+      subIntervalRef.current = null;
     }
     if (reconnectTimerRef.current !== null) {
       window.clearTimeout(reconnectTimerRef.current);
@@ -988,6 +889,17 @@ export function LiveMapView({
 
     if (!sidRef.current) {
       sidRef.current = generateUuidV4();
+    }
+
+    if (!effectiveWssUrl.trim()) {
+      setLocalStatus("ERROR");
+      appendLog({
+        direction: "SYSTEM",
+        eventType: "WS_CONFIG",
+        title: "WebSocket URL not configured",
+        summary: "Set NEXT_PUBLIC_WSS_URL in web-dashboard/.env.local to connect.",
+      });
+      return;
     }
 
     const url = buildWsUrl({
@@ -1058,11 +970,11 @@ export function LiveMapView({
           summary: "Protocol v1.2 control handshake confirmed.",
         });
 
-        sendSubscribeFrame(
-          currentBboxRef.current,
-          includeSimRef.current,
-          true
-        );
+        sendSubscribeFrame(currentBboxRef.current, true);
+
+        subIntervalRef.current = window.setInterval(() => {
+          sendSubscribeFrame(currentBboxRef.current, false);
+        }, CONTROL_SUBSCRIBE_INTERVAL_MS);
 
         hbIntervalRef.current = window.setInterval(() => {
           if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -1072,7 +984,7 @@ export function LiveMapView({
               // ignore
             }
           }
-        }, CONTROL_HEARTBEAT_INTERVAL_MS);
+        }, Math.min(45_000, CONTROL_HEARTBEAT_INTERVAL_MS));
         return;
       }
 
@@ -1094,15 +1006,11 @@ export function LiveMapView({
           summary: parsed.message,
         });
         if (parsed.code === "NOT_SUBSCRIBED" && wsReadyRef.current) {
-          sendSubscribeFrame(
-            currentBboxRef.current,
-            includeSimRef.current,
-            false
-          );
+          sendSubscribeFrame(currentBboxRef.current, false);
         } else if (parsed.code === "BBOX_TOO_LARGE" && wsReadyRef.current) {
           const safe = clampBboxToLimit(currentBboxRef.current, 0.9);
           currentBboxRef.current = safe;
-          sendSubscribeFrame(safe, includeSimRef.current, true);
+          sendSubscribeFrame(safe, true);
         }
       }
     };
@@ -1123,6 +1031,10 @@ export function LiveMapView({
       if (hbIntervalRef.current !== null) {
         window.clearInterval(hbIntervalRef.current);
         hbIntervalRef.current = null;
+      }
+      if (subIntervalRef.current !== null) {
+        window.clearInterval(subIntervalRef.current);
+        subIntervalRef.current = null;
       }
 
       if (unmountedRef.current || manualCloseRef.current) {
@@ -1216,24 +1128,6 @@ export function LiveMapView({
     connectStandaloneSocket();
   }, [connectStandaloneSocket, isExternallyManaged, onReconnect]);
 
-  const handleToggleIncludeSim = useCallback(() => {
-    const next = !activeIncludeSim;
-    if (includeSimProp === undefined) {
-      setLocalIncludeSim(next);
-    }
-    includeSimRef.current = next;
-    onToggleIncludeSim?.(next);
-    if (!isExternallyManaged) {
-      sendSubscribeFrame(currentBboxRef.current, next, true);
-    }
-  }, [
-    activeIncludeSim,
-    includeSimProp,
-    isExternallyManaged,
-    onToggleIncludeSim,
-    sendSubscribeFrame,
-  ]);
-
   const handleSelectHazard = useCallback((hazard: FleetHazard | null, flyTo = false) => {
     if (!hazard) {
       setSelectedHazardId(null);
@@ -1301,30 +1195,10 @@ export function LiveMapView({
     }
   }, []);
 
-  // Smart camera: focus real deployed vehicles when Live Only, or corridor when switching to Include Sim
+  // Smart camera: auto-focus the first real deployed vehicle when it appears
   useEffect(() => {
-    const prev = prevIncludeSimRef.current;
-    prevIncludeSimRef.current = activeIncludeSim;
     const map = mapRef.current;
-
-    if (prev !== activeIncludeSim) {
-      hasAutoFocusedRealVehicleRef.current = false;
-      if (!prev && activeIncludeSim && map) {
-        map.flyTo({
-          center: CORRIDOR_CENTER,
-          zoom: CORRIDOR_DEFAULT_ZOOM,
-          duration: 600,
-        });
-      }
-      return;
-    }
-
-    if (
-      !activeIncludeSim &&
-      vehicles.length > 0 &&
-      map &&
-      !hasAutoFocusedRealVehicleRef.current
-    ) {
+    if (vehicles.length > 0 && map && !hasAutoFocusedRealVehicleRef.current) {
       const first = vehicles[0];
       hasAutoFocusedRealVehicleRef.current = true;
       map.flyTo({
@@ -1333,12 +1207,12 @@ export function LiveMapView({
         duration: 650,
       });
     }
-  }, [activeIncludeSim, vehicles]);
+  }, [vehicles]);
 
   const handleRecenterCorridor = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (!activeIncludeSim && vehicles.length > 0) {
+    if (vehicles.length > 0) {
       const first = vehicles[0];
       map.flyTo({
         center: [first.lon, first.lat],
@@ -1352,7 +1226,7 @@ export function LiveMapView({
       zoom: CORRIDOR_DEFAULT_ZOOM,
       duration: 600,
     });
-  }, [activeIncludeSim, vehicles]);
+  }, [vehicles]);
 
   // Keep a ref to sendSubscribeFrame so the MapLibre moveend handler stays stable
   const sendSubscribeRef = useRef(sendSubscribeFrame);
@@ -1365,10 +1239,12 @@ export function LiveMapView({
     const container = mapContainerRef.current;
     if (!container || mapRef.current) return;
 
+    const resolvedInitialUrl = getActiveMapStyleUrl(themeModeRef.current);
+    appliedStyleUrlRef.current = resolvedInitialUrl;
     const initialStyle: string | maplibregl.StyleSpecification =
-      amazonStyleUrl ?? createFallbackVectorStyle(themeModeRef.current);
+      resolvedInitialUrl ?? createFallbackVectorStyle(themeModeRef.current);
 
-    let fellBackToOffline = !amazonStyleUrl;
+    let fellBackToOffline = !resolvedInitialUrl;
 
     const map = new maplibregl.Map({
       container,
@@ -1405,6 +1281,12 @@ export function LiveMapView({
           tileModeRef.current === "OFFLINE_VECTOR" || fellBackToOffline,
           themeModeRef.current
         );
+        const fogSrc = map.getSource("dk-fog-zones") as
+          | maplibregl.GeoJSONSource
+          | undefined;
+        if (fogSrc?.setData) {
+          fogSrc.setData(buildFogZonesGeoJson(activeFleetRef.current?.fog ?? []));
+        }
       } catch {
         // Style might still be transitioning during fallback
       }
@@ -1437,7 +1319,7 @@ export function LiveMapView({
         if (onSubscribeBboxRef.current) {
           onSubscribeBboxRef.current(clamped);
         } else {
-          sendSubscribeRef.current(clamped, includeSimRef.current, false);
+          sendSubscribeRef.current(clamped, false);
         }
       }, MOVEEND_DEBOUNCE_MS);
     };
@@ -1456,32 +1338,6 @@ export function LiveMapView({
       }
     });
 
-    // Mount corridor milestone labels
-    const milestoneMarkers: maplibregl.Marker[] = [];
-    for (const ms of CORRIDOR_MILESTONES) {
-      const el = document.createElement("div");
-      el.className = styles.dkMilestoneMarker;
-
-      const dot = document.createElement("span");
-      dot.className = styles.dkMilestoneDot;
-
-      const text = document.createElement("span");
-      text.textContent = `${ms.kmMarker} · ${ms.label}`;
-
-      el.appendChild(dot);
-      el.appendChild(text);
-
-      const msMarker = new maplibregl.Marker({
-        element: el,
-        anchor: "left",
-        offset: [8, 0],
-      })
-        .setLngLat([ms.lng, ms.lat])
-        .addTo(map);
-      milestoneMarkers.push(msMarker);
-    }
-
-    milestoneMarkersRef.current = milestoneMarkers;
     mapRef.current = map;
 
     const vehicleRegistry = vehicleMarkersRef.current;
@@ -1500,20 +1356,28 @@ export function LiveMapView({
         item.marker.remove();
       }
       hazardRegistry.clear();
-      for (const msMarker of milestoneMarkersRef.current) {
-        msMarker.remove();
-      }
-      milestoneMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
   }, [amazonStyleUrl]);
 
-  // Sync MapLibre GL inline offline vector & corridor cartography palette with theme mode
+  // Sync MapLibre GL style or offline corridor cartography palette with theme mode
   useEffect(() => {
     themeModeRef.current = mode;
     const map = mapRef.current;
     if (!map) return;
+    if (MAP_PROVIDER === "maplibre" && tileModeRef.current === "MAPLIBRE_PUBLIC") {
+      const nextUrl = getActiveMapStyleUrl(mode);
+      if (nextUrl && nextUrl !== appliedStyleUrlRef.current) {
+        appliedStyleUrlRef.current = nextUrl;
+        try {
+          map.setStyle(nextUrl);
+        } catch {
+          // Ignore style transition errors during unmount
+        }
+      }
+      return;
+    }
     try {
       applyCorridorTheme(map, mode);
     } catch {
@@ -1735,22 +1599,12 @@ export function LiveMapView({
             aria-hidden="true"
           />
 
-          <span
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-bold tracking-wide ${
-              activeIncludeSim
-                ? "border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-500/35 dark:bg-sky-500/15 dark:text-sky-300"
-                : "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
-            }`}
-          >
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold tracking-wide text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300">
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                activeIncludeSim
-                  ? "bg-sky-500 dark:bg-sky-400"
-                  : "bg-emerald-500 dark:bg-emerald-400"
-              }`}
+              className="h-1.5 w-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400"
               aria-hidden="true"
             />
-            {activeIncludeSim ? "Live + Sim" : "Live Only"}
+            Live Fleet
           </span>
         </div>
 
@@ -1878,7 +1732,7 @@ export function LiveMapView({
         </div>
       )}
 
-      {/* Left Floating Drawer: Corridor Feed (Include Sim, Active Hazards & Vehicles) */}
+      {/* Left Floating Drawer: Corridor Feed (Active Hazards & Vehicles) */}
       {fleetPanelOpen && (
         <aside
           className="absolute top-16 left-3 bottom-14 z-15 flex w-[276px] max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-slate-200/85 bg-white/90 shadow-lg backdrop-blur-md dark:border-slate-700/75 dark:bg-[#0d1422]/88"
@@ -1895,38 +1749,6 @@ export function LiveMapView({
               className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
             >
               <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          </div>
-
-          {/* Include Sim Toggle */}
-          <div className="flex items-center justify-between border-b border-slate-200/80 px-3.5 py-2.5 dark:border-slate-800/80">
-            <div className="min-w-0 pr-2">
-              <span className="block text-xs font-semibold text-slate-800 dark:text-slate-100">
-                Include Sim
-              </span>
-              <span className="block text-[10px] text-slate-500 dark:text-slate-400">
-                {activeIncludeSim
-                  ? "Showing simulated + live cars"
-                  : "Real deployed phones only"}
-              </span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={activeIncludeSim}
-              aria-label="Include simulated vehicles"
-              onClick={handleToggleIncludeSim}
-              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
-                activeIncludeSim
-                  ? "border-sky-600 bg-sky-600 dark:border-sky-500 dark:bg-sky-500"
-                  : "border-slate-300 bg-slate-200 dark:border-slate-700 dark:bg-slate-800"
-              }`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform dark:bg-slate-50 ${
-                  activeIncludeSim ? "translate-x-4" : "translate-x-0.5"
-                }`}
-              />
             </button>
           </div>
 
@@ -2303,13 +2125,19 @@ export function LiveMapView({
         />
         <span
           className={`h-2 w-2 rounded-full ${
-            tileMode === "AWS_LIVE" ? "bg-sky-500" : "bg-amber-500"
+            tileMode === "MAPLIBRE_PUBLIC"
+              ? "bg-emerald-500"
+              : tileMode === "AWS_LIVE"
+                ? "bg-sky-500"
+                : "bg-amber-500"
           }`}
         />
         <span className="whitespace-nowrap">
-          {tileMode === "AWS_LIVE"
-            ? "Amazon Location Service · © OpenStreetMap contributors"
-            : "Corridor Vector Map · © OpenStreetMap contributors"}
+          {tileMode === "MAPLIBRE_PUBLIC"
+            ? "MapLibre GL · © OpenStreetMap contributors · © CARTO"
+            : tileMode === "AWS_LIVE"
+              ? "Amazon Location Service · © OpenStreetMap contributors"
+              : "Corridor Vector Map · © OpenStreetMap contributors"}
         </span>
       </div>
 

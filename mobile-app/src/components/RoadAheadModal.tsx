@@ -20,7 +20,12 @@ import type {
   TrafficVehicle,
   VehicleClass,
 } from "@dhundh-kavach/shared";
-import { MAP_STYLE_URL } from "../config/env";
+import {
+  MAP_PROVIDER,
+  MAPLIBRE_DARK_STYLE_URL,
+  MAPLIBRE_LIGHT_STYLE_URL,
+  getMobileMapStyleUrl,
+} from "../config/env";
 import { usePreferences } from "../context/PreferencesContext";
 import type { TranslationStrings, UiLanguage } from "../i18n/translations";
 import type { BackgroundLocationState } from "../services/backgroundLocationService";
@@ -198,6 +203,9 @@ function buildMapHtml(
   const safeIsDark = JSON.stringify(initialIsDark);
   const safeLat = JSON.stringify(initialLat);
   const safeLon = JSON.stringify(initialLon);
+  const safeIsPublicMapLibre = JSON.stringify(MAP_PROVIDER === "maplibre");
+  const safeLightUrl = JSON.stringify(MAPLIBRE_LIGHT_STYLE_URL);
+  const safeDarkUrl = JSON.stringify(MAPLIBRE_DARK_STYLE_URL);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -299,6 +307,10 @@ function buildMapHtml(
 <script>
 (function() {
   var STYLE_URL = ${safeStyleUrl};
+  var PUBLIC_MAPLIBRE = ${safeIsPublicMapLibre};
+  var LIGHT_STYLE_URL = ${safeLightUrl};
+  var DARK_STYLE_URL = ${safeDarkUrl};
+  var appliedStyleUrl = STYLE_URL;
   var isDark = ${safeIsDark};
   var centerLat = ${safeLat};
   var centerLon = ${safeLon};
@@ -544,6 +556,12 @@ function buildMapHtml(
 
     if (usingFallbackStyle && map.getLayer("dk-bg")) {
       map.setPaintProperty("dk-bg", "background-color", isDark ? "#0B111E" : "#EEF4F2");
+    } else if (PUBLIC_MAPLIBRE) {
+      var targetStyle = isDark ? DARK_STYLE_URL : LIGHT_STYLE_URL;
+      if (targetStyle !== appliedStyleUrl) {
+        appliedStyleUrl = targetStyle;
+        try { map.setStyle(targetStyle); } catch (e) {}
+      }
     }
 
     var ringsSrc = map.getSource("dk-rings-src");
@@ -784,7 +802,7 @@ export function RoadAheadModal({
   const mapHtml = useMemo(
     () =>
       buildMapHtml(
-        MAP_STYLE_URL,
+        getMobileMapStyleUrl(initialThemeRef.current),
         initialThemeRef.current,
         initialCenterRef.current.lat,
         initialCenterRef.current.lon
@@ -1138,10 +1156,12 @@ export function RoadAheadModal({
               </View>
             )}
 
-            {/* Mandatory OSM + Amazon Location Service Attribution Badge */}
+            {/* Mandatory Map Attribution Badge */}
             <View pointerEvents="none" style={styles.attributionBadge}>
               <Text style={styles.attributionText} numberOfLines={1}>
-                {t.radar.attribution}
+                {MAP_PROVIDER === "maplibre"
+                  ? "© OpenStreetMap contributors · © CARTO"
+                  : t.radar.attribution}
               </Text>
             </View>
           </View>

@@ -167,6 +167,7 @@ export interface SimVehicleState {
   lon: number;
   heading: number;
   speed: number;
+  vehicleClass?: VehicleClass;
 }
 
 export interface SimHazardInput {
@@ -384,6 +385,11 @@ export interface SimAlertEntry {
   advisedSpeedKmh?: number;
   timeToHazardS?: number;
   marginRatio?: number;
+  onCurve?: boolean;
+  roadClass?: RoadClass;
+  cornerLimited?: boolean;
+  safeSpeedKmh?: number;
+  safeSpeedBasis?: SafeSpeedBasis;
 }
 
 export interface SimAlertsFrame {

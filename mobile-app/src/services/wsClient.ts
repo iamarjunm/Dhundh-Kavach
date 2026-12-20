@@ -71,12 +71,14 @@ const LAST_CONFIG_STORAGE_KEY = "dk_last_config_v1";
 const UUID_V4_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_OFFLINE_HAZARD_QUEUE = 10;
-const BASE_BACKOFF_MS = 1_000;
-const MAX_BACKOFF_MS = 15_000;
+const BASE_BACKOFF_MS = 750;
+const MAX_BACKOFF_MS = 10_000;
 const BACKOFF_JITTER_RATIO = 0.3;
 const RATE_LIMIT_RECONNECT_MS = 30_000;
 const NO_POSITION_RESEND_COOLDOWN_MS = 2_000;
 const HELLO_FALLBACK_DELAY_MS = 1_500;
+const HEARTBEAT_INTERVAL_MS = 45_000;
+const PONG_TIMEOUT_MS = 10_000;
 
 export class DhundhWsClient {
   private readonly baseUrl: string;
@@ -91,6 +93,8 @@ export class DhundhWsClient {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private helloTimer: ReturnType<typeof setTimeout> | null = null;
+  private hbInterval: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private manuallyClosed = false;
   private handshakeComplete = false;
   private sentInitialPingAfterConnect = false;
@@ -203,6 +207,15 @@ export class DhundhWsClient {
     this.openSocketAfterSidHydration("RECONNECTING", generation);
   }
 
+  public ensureConnected(): void {
+    if (this.manuallyClosed || this.state === "ERROR") {
+      return;
+    }
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      this.reconnectNow();
+    }
+  }
+
   public setLanguage(nextLang: DriverLanguage): void {
     if (this.lang === nextLang) {
       return;
@@ -234,6 +247,7 @@ export class DhundhWsClient {
     this.connectGeneration += 1;
     this.clearReconnectTimer();
     this.clearHelloTimer();
+    this.clearHeartbeatTimers();
     this.reconnectAttempt = 0;
     this.handshakeComplete = false;
     this.sentInitialPingAfterConnect = false;
@@ -632,11 +646,18 @@ export class DhundhWsClient {
     }
 
     this.clearHelloTimer();
+    this.clearHeartbeatTimers();
     this.handshakeComplete = false;
     this.sentInitialPingAfterConnect = false;
     this.pingSeq = 0;
 
     this.setState(initialState);
+
+    if (!this.baseUrl.trim()) {
+      this.lastErrorMessage = "EXPO_PUBLIC_WSS_URL is not configured";
+      this.setState("ERROR");
+      return;
+    }
 
     const url = this.getConnectionUrl();
     const socket = new WebSocket(url);
@@ -674,6 +695,7 @@ export class DhundhWsClient {
     socket.onclose = (event) => {
       if (this.ws !== socket) return;
       this.clearHelloTimer();
+      this.clearHeartbeatTimers();
       this.ws = null;
       this.handshakeComplete = false;
       this.sentInitialPingAfterConnect = false;
@@ -737,6 +759,7 @@ export class DhundhWsClient {
       this.receivedLiveConfig = true;
       this.persistConfig();
       this.notifyConfigListeners();
+      this.startHeartbeatLoop();
       this.setState("CONNECTED");
 
       for (const listener of this.connectedListeners) {
@@ -809,6 +832,7 @@ export class DhundhWsClient {
     }
 
     if (isPongFrame(parsed)) {
+      this.clearPongTimer();
       return;
     }
   }
@@ -898,6 +922,45 @@ export class DhundhWsClient {
       clearTimeout(this.helloTimer);
       this.helloTimer = null;
     }
+  }
+
+  private clearPongTimer(): void {
+    if (this.pongTimer !== null) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
+  private clearHeartbeatTimers(): void {
+    if (this.hbInterval !== null) {
+      clearInterval(this.hbInterval);
+      this.hbInterval = null;
+    }
+    this.clearPongTimer();
+  }
+
+  private startHeartbeatLoop(): void {
+    this.clearHeartbeatTimers();
+    this.hbInterval = setInterval(() => {
+      const socket = this.ws;
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        return;
+      }
+      if (!this.transmit({ type: "hb" })) {
+        return;
+      }
+      this.clearPongTimer();
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null;
+        if (this.ws === socket && !this.manuallyClosed) {
+          try {
+            socket.close();
+          } catch {
+            // Force close zombie socket so onclose triggers immediate reconnect
+          }
+        }
+      }, PONG_TIMEOUT_MS);
+    }, HEARTBEAT_INTERVAL_MS);
   }
 
   private notifyConfigListeners(): void {

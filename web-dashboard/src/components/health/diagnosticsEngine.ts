@@ -23,10 +23,11 @@ import {
   HAS_EXPLICIT_MAP_STYLE_URL,
   HAS_EXPLICIT_REST_BASE_URL,
   HAS_EXPLICIT_WSS_URL,
+  MAP_PROVIDER,
   MAP_STYLE_URL,
   REST_BASE_URL,
   WSS_URL,
-  getAmazonLocationStyleUrl,
+  getActiveMapStyleUrl,
 } from "@/components/map/config";
 
 export type CheckId =
@@ -422,7 +423,7 @@ export async function runEnvCheck(
   const trimmedApiKey = AMAZON_LOCATION_API_KEY.trim();
   const hasApiKey =
     trimmedApiKey.length > 0 && trimmedApiKey !== "your-amazon-location-api-key";
-  const resolvedStyleUrl = getAmazonLocationStyleUrl();
+  const resolvedStyleUrl = getActiveMapStyleUrl("light");
 
   onLog({
     scope: CHECK_META.env.scope,
@@ -441,30 +442,17 @@ export async function runEnvCheck(
     });
   }
 
-  if (!HAS_EXPLICIT_WSS_URL) {
-    if (isHttpsPage) {
-      issues.push({
-        checkId: "env",
-        severity: "fail",
-        errorType: "CONFIG",
-        url: WSS_URL,
-        title: "NEXT_PUBLIC_WSS_URL is missing on HTTPS page",
-        cause: `Falling back to insecure ${WSS_URL}, which browsers block on ${origin} (mixed content).`,
-        fix: "Set NEXT_PUBLIC_WSS_URL=wss://{wsApiId}.execute-api.ap-southeast-2.amazonaws.com/v1 in your host env vars (Vercel/Amplify) or web-dashboard/.env.local and rebuild.",
-      });
-    } else {
-      issues.push({
-        checkId: "env",
-        severity: "warn",
-        errorType: "CONFIG",
-        url: WSS_URL,
-        title: "NEXT_PUBLIC_WSS_URL not explicitly set",
-        cause: `Using default local mock endpoint (${WSS_URL}).`,
-        fix: isLocalPage
-          ? "Fine for local mock-ws testing. Add web-dashboard/.env.local with NEXT_PUBLIC_WSS_URL to connect to live AWS."
-          : "Configure NEXT_PUBLIC_WSS_URL in your deployment environment variables and rebuild.",
-      });
-    }
+  if (!WSS_URL || !HAS_EXPLICIT_WSS_URL) {
+    issues.push({
+      checkId: "env",
+      severity: "fail",
+      errorType: "CONFIG",
+      title: "NEXT_PUBLIC_WSS_URL is not configured",
+      cause: WSS_URL
+        ? `WSS_URL is not explicitly configured (${WSS_URL}).`
+        : "NEXT_PUBLIC_WSS_URL is empty. No WebSocket connection will be opened.",
+      fix: "Set NEXT_PUBLIC_WSS_URL=wss://{wsApiId}.execute-api.ap-southeast-2.amazonaws.com/v1 in web-dashboard/.env.local or your deployment environment variables and rebuild/restart.",
+    });
   }
 
   if (isAwsExecuteApiUrl(WSS_URL)) {
@@ -517,7 +505,7 @@ export async function runEnvCheck(
     });
   }
 
-  if (!HAS_EXPLICIT_MAP_STYLE_URL && !hasApiKey) {
+  if (MAP_PROVIDER === "aws" && !HAS_EXPLICIT_MAP_STYLE_URL && !hasApiKey) {
     issues.push({
       checkId: "env",
       severity: "warn",
@@ -571,8 +559,8 @@ export async function runEnvCheck(
     metrics: [
       {
         label: "WSS URL",
-        value: HAS_EXPLICIT_WSS_URL ? "Explicit" : "Default (localhost)",
-        tone: HAS_EXPLICIT_WSS_URL ? "ok" : isHttpsPage ? "fail" : "warn",
+        value: HAS_EXPLICIT_WSS_URL ? "Explicit" : "Not configured",
+        tone: HAS_EXPLICIT_WSS_URL ? "ok" : "fail",
       },
       {
         label: "REST Base",
@@ -597,6 +585,11 @@ export async function runEnvCheck(
         value: AMAZON_LOCATION_REGION,
         tone:
           AMAZON_LOCATION_REGION.toLowerCase() === "ap-south-1" ? "fail" : "ok",
+      },
+      {
+        label: "Map Provider",
+        value: MAP_PROVIDER === "maplibre" ? "MapLibre (CARTO)" : "AWS Location",
+        tone: "ok",
       },
       {
         label: "Map Name",
@@ -789,7 +782,7 @@ export async function runRestCheck(
         url: healthUrl,
         title: "Local mock WS server does not expose REST /health",
         cause: `${healthRes.message} at ${healthUrl}.`,
-        fix: "Expected when using localhost:8080 mock WebSocket server. Configure NEXT_PUBLIC_REST_BASE_URL for live AWS REST checks.",
+        fix: "Expected when using a local mock WebSocket server without HTTP routes. Configure NEXT_PUBLIC_REST_BASE_URL for live AWS REST checks.",
       });
     } else {
       issues.push({
@@ -1201,7 +1194,7 @@ export async function runMapCheck(
   }
 
   // 3b. Style URL resolution
-  const configuredStyleUrl = getAmazonLocationStyleUrl();
+  const configuredStyleUrl = getActiveMapStyleUrl("light");
   const styleUrl = configuredStyleUrl || `${REST_BASE_URL}/map/style`;
   raw.styleUrl = styleUrl;
   raw.configuredStyleUrl = configuredStyleUrl;
@@ -1316,20 +1309,23 @@ export async function runMapCheck(
         layerCount = String(layers.length);
         sampleFontstack = extractFirstFontstack(styleJson);
 
+        const isPublicMapLibre = MAP_PROVIDER === "maplibre";
         const isDirectApiKeyMode =
+          !isPublicMapLibre &&
           !MAP_STYLE_URL &&
           styleUrl.includes("maps.geo.") &&
           styleUrl.includes("?key=");
+        const skipProxyLeakCheck = isPublicMapLibre || isDirectApiKeyMode;
 
         if (typeof styleJson.sprite === "string") {
           spriteBaseUrl = styleJson.sprite;
-          if (!isDirectApiKeyMode && /maps\.geo\./i.test(styleJson.sprite)) {
+          if (!skipProxyLeakCheck && /maps\.geo\./i.test(styleJson.sprite)) {
             leakedUrls.push(`sprite: ${styleJson.sprite}`);
           }
         }
         if (typeof styleJson.glyphs === "string") {
           glyphsTemplate = styleJson.glyphs;
-          if (!isDirectApiKeyMode && /maps\.geo\./i.test(styleJson.glyphs)) {
+          if (!skipProxyLeakCheck && /maps\.geo\./i.test(styleJson.glyphs)) {
             leakedUrls.push(`glyphs: ${styleJson.glyphs}`);
           }
         }
@@ -1339,14 +1335,14 @@ export async function runMapCheck(
             for (const t of srcVal.tiles) {
               if (typeof t === "string") {
                 if (!firstTileTemplate) firstTileTemplate = t;
-                if (!isDirectApiKeyMode && /maps\.geo\./i.test(t)) {
+                if (!skipProxyLeakCheck && /maps\.geo\./i.test(t)) {
                   leakedUrls.push(`source.${srcName}.tiles: ${t}`);
                 }
               }
             }
           }
           if (
-            !isDirectApiKeyMode &&
+            !skipProxyLeakCheck &&
             typeof srcVal.url === "string" &&
             /maps\.geo\./i.test(srcVal.url)
           ) {
@@ -1354,7 +1350,10 @@ export async function runMapCheck(
           }
         }
 
-        if (isDirectApiKeyMode) {
+        if (isPublicMapLibre) {
+          proxyRewriteClean = "Public MapLibre";
+          proxyTone = "ok";
+        } else if (isDirectApiKeyMode) {
           proxyRewriteClean = "API key mode";
           proxyTone = "ok";
         } else if (leakedUrls.length === 0) {
@@ -1790,6 +1789,33 @@ export async function runWsControlCheck(
   onLog: DiagnosticLogger
 ): Promise<DiagnosticCheckResult> {
   const start = nowMs();
+  if (!WSS_URL) {
+    const issue: DiagnosticIssue = {
+      checkId: "ws_control",
+      severity: "fail",
+      errorType: "CONFIG",
+      title: "NEXT_PUBLIC_WSS_URL is not configured",
+      cause: "Cannot open control WebSocket because NEXT_PUBLIC_WSS_URL is empty.",
+      fix: "Set NEXT_PUBLIC_WSS_URL in web-dashboard/.env.local or your deployment environment variables and restart.",
+    };
+    onLog({
+      scope: CHECK_META.ws_control.scope,
+      level: "error",
+      message: issue.title,
+    });
+    return {
+      id: "ws_control",
+      title: CHECK_META.ws_control.title,
+      subtitle: CHECK_META.ws_control.subtitle,
+      status: "fail",
+      summary: issue.title,
+      endpoint: "Unset",
+      latencyMs: elapsedMs(start),
+      checkedAt: Date.now(),
+      metrics: [{ label: "WSS URL", value: "Not configured", tone: "fail" }],
+      issues: [issue],
+    };
+  }
   const sid = generateUuidV4();
   const url = buildWsUrl({ baseUrl: WSS_URL, sid, role: "control" });
   const issues: DiagnosticIssue[] = [];
@@ -2153,6 +2179,33 @@ export async function runWsDriverCheck(
   onLog: DiagnosticLogger
 ): Promise<DiagnosticCheckResult> {
   const start = nowMs();
+  if (!WSS_URL) {
+    const issue: DiagnosticIssue = {
+      checkId: "ws_driver",
+      severity: "fail",
+      errorType: "CONFIG",
+      title: "NEXT_PUBLIC_WSS_URL is not configured",
+      cause: "Cannot open driver WebSocket because NEXT_PUBLIC_WSS_URL is empty.",
+      fix: "Set NEXT_PUBLIC_WSS_URL in web-dashboard/.env.local or your deployment environment variables and restart.",
+    };
+    onLog({
+      scope: CHECK_META.ws_driver.scope,
+      level: "error",
+      message: issue.title,
+    });
+    return {
+      id: "ws_driver",
+      title: CHECK_META.ws_driver.title,
+      subtitle: CHECK_META.ws_driver.subtitle,
+      status: "fail",
+      summary: issue.title,
+      endpoint: "Unset",
+      latencyMs: elapsedMs(start),
+      checkedAt: Date.now(),
+      metrics: [{ label: "WSS URL", value: "Not configured", tone: "fail" }],
+      issues: [issue],
+    };
+  }
   const sid = generateUuidV4();
   const url = buildWsUrl({ baseUrl: WSS_URL, sid, role: "driver", lang: "hi" });
   const endpointLabel = `${WSS_URL}?role=driver&lang=hi&pv=${PROTOCOL_VERSION}`;
@@ -2446,6 +2499,33 @@ export async function runWsSimCheck(
   onLog: DiagnosticLogger
 ): Promise<DiagnosticCheckResult> {
   const start = nowMs();
+  if (!WSS_URL) {
+    const issue: DiagnosticIssue = {
+      checkId: "ws_sim",
+      severity: "fail",
+      errorType: "CONFIG",
+      title: "NEXT_PUBLIC_WSS_URL is not configured",
+      cause: "Cannot open simulator WebSocket because NEXT_PUBLIC_WSS_URL is empty.",
+      fix: "Set NEXT_PUBLIC_WSS_URL in web-dashboard/.env.local or your deployment environment variables and restart.",
+    };
+    onLog({
+      scope: CHECK_META.ws_sim.scope,
+      level: "error",
+      message: issue.title,
+    });
+    return {
+      id: "ws_sim",
+      title: CHECK_META.ws_sim.title,
+      subtitle: CHECK_META.ws_sim.subtitle,
+      status: "fail",
+      summary: issue.title,
+      endpoint: "Unset",
+      latencyMs: elapsedMs(start),
+      checkedAt: Date.now(),
+      metrics: [{ label: "WSS URL", value: "Not configured", tone: "fail" }],
+      issues: [issue],
+    };
+  }
   const sid = generateUuidV4();
   const url = buildWsUrl({ baseUrl: WSS_URL, sid, role: "sim" });
   const endpointLabel = `${WSS_URL}?role=sim&pv=${PROTOCOL_VERSION}`;

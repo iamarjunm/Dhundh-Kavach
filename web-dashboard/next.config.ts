@@ -6,7 +6,7 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: path.join(__dirname, ".."),
   env: {
     NEXT_PUBLIC_WSS_URL:
-      process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || "ws://localhost:8080",
+      process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || "",
     NEXT_PUBLIC_AMAZON_LOCATION_MAP_NAME:
       process.env.NEXT_PUBLIC_AMAZON_LOCATION_MAP_NAME ||
       process.env.AMAZON_LOCATION_MAP_NAME ||

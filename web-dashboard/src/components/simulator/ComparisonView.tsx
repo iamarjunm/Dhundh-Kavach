@@ -599,6 +599,10 @@ export function ComparisonView({
       wsRef.current = null;
     }
     if (unmountedRef.current) return;
+    if (!endpoint.trim()) {
+      setInternalStatus("ERROR");
+      return;
+    }
 
     setInternalStatus("CONNECTING");
 

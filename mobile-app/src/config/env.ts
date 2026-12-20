@@ -1,36 +1,9 @@
-import { NativeModules } from "react-native";
 import type { DriverLanguage } from "@dhundh-kavach/shared";
-
-const DEFAULT_FALLBACK_WSS_URL = "ws://localhost:8080";
-
-function deriveWssUrlFromBundler(): string {
-  try {
-    const sourceCode = (
-      NativeModules as { SourceCode?: { scriptURL?: unknown } } | undefined
-    )?.SourceCode;
-    const scriptUrl = sourceCode?.scriptURL;
-    if (typeof scriptUrl !== "string") {
-      return DEFAULT_FALLBACK_WSS_URL;
-    }
-    const match = scriptUrl.match(/^https?:\/\/([^/:]+)(?::\d+)?\//);
-    const hostname = match?.[1];
-    if (!hostname) {
-      return DEFAULT_FALLBACK_WSS_URL;
-    }
-    const lowerHost = hostname.toLowerCase();
-    if (lowerHost === "localhost" || lowerHost === "127.0.0.1") {
-      return DEFAULT_FALLBACK_WSS_URL;
-    }
-    return `ws://${hostname}:8080`;
-  } catch {
-    return DEFAULT_FALLBACK_WSS_URL;
-  }
-}
 
 const ENV_WSS_URL =
   process.env.EXPO_PUBLIC_WSS_URL?.trim() || process.env.WSS_URL?.trim();
 
-const RAW_WSS_URL = ENV_WSS_URL || deriveWssUrlFromBundler();
+const RAW_WSS_URL = ENV_WSS_URL || "";
 
 /**
  * Base WebSocket URL with any accidental query string or trailing slash removed.
@@ -63,6 +36,20 @@ export const REST_BASE_URL: string = (
 
 const ENV_MAP_STYLE_URL = process.env.EXPO_PUBLIC_MAP_STYLE_URL?.trim();
 
+export type MapProvider = "maplibre" | "aws";
+
+/**
+ * 1-line basemap switch:
+ * - "maplibre" → Free public CARTO Positron (light) / Dark Matter (dark) GL vector tiles
+ * - "aws"      → Amazon Location Service style proxy (EXPO_PUBLIC_MAP_STYLE_URL)
+ */
+export const MAP_PROVIDER: MapProvider = "aws";
+
+export const MAPLIBRE_LIGHT_STYLE_URL =
+  "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
+export const MAPLIBRE_DARK_STYLE_URL =
+  "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
 /**
  * MapLibre style URL for the hybrid Road Ahead map.
  * Uses EXPO_PUBLIC_MAP_STYLE_URL when set, otherwise `${REST_BASE_URL}/map/style`
@@ -73,6 +60,13 @@ export const MAP_STYLE_URL: string | null = ENV_MAP_STYLE_URL
   : REST_BASE_URL.startsWith("https://")
     ? `${REST_BASE_URL}/map/style`
     : null;
+
+export function getMobileMapStyleUrl(isDark: boolean): string | null {
+  if (MAP_PROVIDER === "maplibre") {
+    return isDark ? MAPLIBRE_DARK_STYLE_URL : MAPLIBRE_LIGHT_STYLE_URL;
+  }
+  return MAP_STYLE_URL;
+}
 
 export const DEFAULT_LANG: DriverLanguage = "hi";
 

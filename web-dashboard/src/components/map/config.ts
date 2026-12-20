@@ -1,7 +1,8 @@
 import type { BoundingBox } from "@dhundh-kavach/shared";
 
-export const WSS_URL: string =
-  process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || "ws://localhost:8080";
+export const WSS_URL: string = (
+  process.env.NEXT_PUBLIC_WSS_URL || process.env.WSS_URL || ""
+).trim();
 
 export const AMAZON_LOCATION_MAP_NAME: string =
   process.env.NEXT_PUBLIC_AMAZON_LOCATION_MAP_NAME ||
@@ -119,6 +120,20 @@ export function clampBboxToLimit(
   ];
 }
 
+export type MapProvider = "maplibre" | "aws";
+
+/**
+ * 1-line basemap switch:
+ * - "maplibre" → Free public CARTO Positron (light) / Dark Matter (dark) GL vector tiles
+ * - "aws"      → Amazon Location Service style proxy (NEXT_PUBLIC_MAP_STYLE_URL / API key)
+ */
+export const MAP_PROVIDER: MapProvider = "aws";
+
+export const MAPLIBRE_LIGHT_STYLE_URL =
+  "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json";
+export const MAPLIBRE_DARK_STYLE_URL =
+  "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+
 export function getAmazonLocationStyleUrl(): string | null {
   if (MAP_STYLE_URL) {
     return MAP_STYLE_URL;
@@ -128,4 +143,13 @@ export function getAmazonLocationStyleUrl(): string | null {
     return null;
   }
   return `https://maps.geo.${AMAZON_LOCATION_REGION}.amazonaws.com/maps/v0/maps/${AMAZON_LOCATION_MAP_NAME}/style-descriptor?key=${trimmedKey}`;
+}
+
+export function getActiveMapStyleUrl(
+  mode: "light" | "dark" = "light"
+): string | null {
+  if (MAP_PROVIDER === "maplibre") {
+    return mode === "dark" ? MAPLIBRE_DARK_STYLE_URL : MAPLIBRE_LIGHT_STYLE_URL;
+  }
+  return getAmazonLocationStyleUrl();
 }

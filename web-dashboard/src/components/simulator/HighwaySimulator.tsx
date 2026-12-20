@@ -144,7 +144,7 @@ function stepConvoyVehicles(prev: SimVehicle[], dt: number): SimVehicle[] {
     }
   }
 
-  // Pass 2: Enforce trailing-convoy stagger behind c01 (48m behind c01, 36m between trailing cars)
+  // Pass 2: Enforce trailing-convoy stagger behind c01
   const c01Work = working.find((item) => item.source.vid === c01Prev.vid);
   if (c01Work) {
     const trailing = working
@@ -647,6 +647,10 @@ export function HighwaySimulator({
     }
 
     if (unmountedRef.current) return;
+    if (!endpoint.trim()) {
+      setInternalWsStatus("ERROR");
+      return;
+    }
     setInternalWsStatus("CONNECTING");
 
     let ws: WebSocket;
@@ -1838,6 +1842,13 @@ export function HighwaySimulator({
                     {activeBanner.timeToHazardS.toFixed(1)}s
                   </span>
                 )}
+              {activeBanner.marginRatio !== undefined && (
+                <span
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums ${bannerTheme.chip}`}
+                >
+                  {activeBanner.marginRatio.toFixed(2)}× margin
+                </span>
+              )}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${bannerTheme.chip}`}
