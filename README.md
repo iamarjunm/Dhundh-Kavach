@@ -10,12 +10,11 @@ One repository: the AWS backend, the driver app, and the control room.
 ---
 
 
-<p align="center">
-  <a href="docs/media/demo.mp4"><img src="docs/media/simulator.jpg" width="820" alt="Dhundh Kavach control room simulator"></a>
-</p>
-<p align="center"><strong><a href="docs/media/demo.mp4">▶ Watch the 60-second demo</a></strong> &nbsp;·&nbsp; <a href="https://dhundh-kavach.vercel.app">Live control room</a></p>
+https://github.com/iamarjunm/Dhundh-Kavach/raw/main/docs/media/demo.mp4
 
-![AWS architecture](docs/media/architecture.png)
+<p align="center"><strong><a href="docs/media/demo.mp4">▶ 60-second demo</a></strong> &nbsp;·&nbsp; <a href="https://dhundh-kavach.vercel.app">Live control room</a></p>
+
+![Highway simulator](docs/media/simulator.jpg)
 
 ## Repository layout
 
@@ -36,6 +35,8 @@ dhundh-kavach/
 ---
 
 ## Architecture
+
+![AWS architecture](docs/media/architecture.png)
 
 ```
 phone  --wss-->  API Gateway (WebSocket)  -->  Lambda  -->  Redis   (positions, geo search)
@@ -62,8 +63,6 @@ A cold Lambda costs 300-800 ms, far more than any network tuning wins back, so a
 scheduled ping keeps the container warm.
 
 ### Seen end to end
-
-![Highway simulator](docs/media/simulator.jpg)
 
 Five cars on the Yamuna Expressway. `c01` crashes; `c03`, `c04` and `c05` are
 warned and `c02`, ahead of it, is deliberately left alone. Backend decision
