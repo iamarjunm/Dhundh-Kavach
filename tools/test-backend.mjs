@@ -415,6 +415,45 @@ async function tSimOnControlMap() {
   sim.close(); ctl.close();
 }
 
+async function tTwoTabsSameSid() {
+  console.log('\n[17] two control tabs share a sid');
+  const sid = uuid();
+  const a = await connect('control', sid);
+  await sleep(2000);
+  const b = await connect('control', sid);
+  await sleep(2000);
+
+  a.frames.length = 0;
+  const lat = nextBand(), lon = 77.5;
+  tx(a, { type: 'subscribe', bbox: [lat - 0.1, lon - 0.1, lat + 0.1, lon + 0.1] });
+  await sleep(3000);
+  check('first tab still works after the second connects',
+        !!last(a, 'fleet') && !got(a, 'error').some(e => e.code === 'INTERNAL'),
+        JSON.stringify(a.frames.map(f => f.type + (f.code ? ':' + f.code : ''))));
+
+  b.frames.length = 0;
+  tx(b, { type: 'subscribe', bbox: [lat - 0.1, lon - 0.1, lat + 0.1, lon + 0.1] });
+  await sleep(3000);
+  check('second tab works too', !!last(b, 'fleet'),
+        JSON.stringify(b.frames.map(f => f.type)));
+
+  // A driver is the case the rule exists for: one vehicle, one socket.
+  const dsid = uuid();
+  const d1 = await connect('driver', dsid);
+  await sleep(2000);
+  const d2 = await connect('driver', dsid);
+  await sleep(2500);
+  d1.frames.length = 0;
+  ping(d1, nextBand(), 77.5);
+  await sleep(2500);
+  check('a second driver socket still evicts the first',
+        got(d1, 'error').some(e => e.code === 'INTERNAL'),
+        JSON.stringify(d1.frames.map(f => f.type + (f.code ? ':' + f.code : ''))));
+  check('the newest driver socket is the live one', d2.closeCode === undefined);
+
+  [a, b, d1, d2].forEach(w => { try { w.close(); } catch {} });
+}
+
 // --------------------------------------------------------------------------
 const main = async () => {
   console.log(`Dhundh Kavach backend tests\n${WS}`);
@@ -422,7 +461,8 @@ const main = async () => {
                    tReporterTooFar, tNoPosition, tManualNeedsConfirmation,
                    tRateLimit, tBadPayloads, tProtocolVersion, tControlFeed,
                    tSimulator, tLatency, tLanguage, tReconnectSameSid,
-                   tSimOnControlMap, tSimLangSwitchTakesEffect]) {
+                   tSimOnControlMap, tSimLangSwitchTakesEffect,
+                   tTwoTabsSameSid]) {
     try { await t(); } catch (e) { fail++; console.log(`  ERROR ${t.name}: ${e.message}`); }
   }
   console.log(`\n${pass} passed, ${fail} failed`);

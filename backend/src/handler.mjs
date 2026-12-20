@@ -87,9 +87,17 @@ async function onConnect(event, connId) {
   await store.putConnection(connId, { sid, role, lang: useLang });
 
   // Newest connection per sid wins, so two tabs cannot split a phone's alerts.
-  const stale = await store.claimSession(sid, connId);
-  if (stale) {
-    await Promise.allSettled([store.removePosition(stale), store.deleteConnection(stale)]);
+  //
+  // Drivers only. The rule exists because one vehicle must not appear twice,
+  // and because alerts for it must not be split across two sockets. A control
+  // room or a simulator reports no position and receives no alerts, and
+  // opening the dashboard in a second tab is ordinary — evicting the first
+  // left it receiving "unknown connection" on everything it sent afterwards.
+  if (role === 'driver') {
+    const stale = await store.claimSession(sid, connId);
+    if (stale) {
+      await Promise.allSettled([store.removePosition(stale), store.deleteConnection(stale)]);
+    }
   }
 
   // API Gateway will not accept a PostToConnection until $connect has returned
