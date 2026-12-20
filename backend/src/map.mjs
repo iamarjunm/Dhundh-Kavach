@@ -41,7 +41,14 @@ const binary = (body, contentType, maxAge) => ({
  */
 function rewriteStyle(json, base) {
   const style = JSON.parse(json);
-  if (style.sprite) style.sprite = `${base}/map/sprites`;
+  // MapLibre appends "@2x.png" / ".json" straight onto this value, with no
+  // separator. Pointing it at ".../map/sprites" therefore produced requests
+  // for "/map/sprites@2x.png", which matches no route: API Gateway answered
+  // with its own 404, carrying no CORS header, and the browser reported it as
+  // a CORS failure rather than a missing route. The extra segment keeps the
+  // suffix inside /map/sprites/{file+} and makes the filename the one Amazon
+  // Location expects.
+  if (style.sprite) style.sprite = `${base}/map/sprites/sprites`;
   if (style.glyphs) style.glyphs = `${base}/map/glyphs/{fontstack}/{range}.pbf`;
   for (const key of Object.keys(style.sources || {})) {
     const src = style.sources[key];
@@ -62,8 +69,12 @@ export async function handleMap(path, event) {
     const raw = (await bytes(r.Blob)).toString('utf8');
     return {
       statusCode: 200,
+      // Short, deliberately. The style names the sprite, glyph and tile URLs,
+      // so a stale copy sends the client to addresses that may no longer
+      // exist and the failure surfaces as an unreadable CORS error. Tiles and
+      // sprites are still cached for a day; only this index turns over.
       headers: { 'content-type': 'application/json',
-                 'cache-control': 'public, max-age=3600',
+                 'cache-control': 'public, max-age=300',
                  'access-control-allow-origin': '*' },
       body: JSON.stringify(rewriteStyle(raw, base))
     };
@@ -90,6 +101,8 @@ export async function handleMap(path, event) {
     return binary(await bytes(r.Blob), r.ContentType || 'application/octet-stream', 86400);
   }
 
-  return { statusCode: 404, headers: { 'content-type': 'application/json' },
+  return { statusCode: 404,
+           headers: { 'content-type': 'application/json',
+                      'access-control-allow-origin': '*' },
            body: JSON.stringify({ error: 'not a map route', path }) };
 }
