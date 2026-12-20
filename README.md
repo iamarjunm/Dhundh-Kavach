@@ -43,12 +43,6 @@ dhundh-kavach/
 
 ![AWS architecture](docs/media/architecture.png)
 
-```
-phone  --wss-->  API Gateway (WebSocket)  -->  Lambda  -->  Redis   (positions, geo search)
-                                                        \-> DynamoDB (hazards, connections)
-       <--wss--  push to vehicles behind  <--------------/
-```
-
 Two stores, each doing what it is good at:
 
 - **Redis** holds vehicle positions. They are ephemeral, high-write and need radius
