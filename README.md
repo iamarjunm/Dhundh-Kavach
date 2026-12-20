@@ -13,16 +13,17 @@ One repository: the AWS backend, the driver app, and the control room.
 
 ```text
 dhundh-kavach/
-├── backend/                    # WebSocket + REST handlers, deployed to Lambda
+├── backend/
 │   ├── src/                    # handler, hazard logic, stopping physics, i18n
-│   └── scripts/                # voice clip generation, caption table emitter
-├── infra/                      # CloudFormation: API Gateway, Lambda, Redis, DynamoDB
-├── tools/                      # live test suites and scenario runners
-├── voice/                      # pre-generated Amazon Polly clips (committed)
-├── web/                        # standalone backend demo page
-├── shared/                     # @dhundh-kavach/shared — protocol types and guards
-├── mobile-app/                 # @dhundh-kavach/mobile-app — Expo SDK 58, role=driver
-└── web-dashboard/              # @dhundh-kavach/web-dashboard — Next.js control room
+│   ├── scripts/                # voice clip generation, caption table emitter
+│   ├── infra/                  # CloudFormation: API Gateway, Lambda, Redis, DynamoDB
+│   ├── tools/                  # live test suites and scenario runners
+│   ├── voice/                  # pre-generated Amazon Polly clips (committed)
+│   └── web/                    # standalone backend demo page
+└── frontend/                   # npm workspaces
+    ├── shared/                 # @dhundh-kavach/shared — protocol types and guards
+    ├── mobile-app/             # @dhundh-kavach/mobile-app — Expo SDK 58, role=driver
+    └── web-dashboard/          # @dhundh-kavach/web-dashboard — Next.js control room
 ```
 
 ---
@@ -78,7 +79,7 @@ cd backend && npm install
 rm -rf build && mkdir build && cp src/*.mjs build/ && cp package.json build/
 cd build && npm install --omit=dev
 
-cd ../../infra
+cd ../infra
 aws cloudformation package --template-file template.yaml \
   --s3-bucket <deploy-bucket> --output-template-file packaged.yaml
 aws cloudformation deploy --template-file packaged.yaml \

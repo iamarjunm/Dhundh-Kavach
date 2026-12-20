@@ -7,7 +7,7 @@
 // metres" over audio that said "fifty". Generating it from the same source
 // removes the possibility.
 //
-//   node scripts/emit-caption-table.mjs > ../../dhundh-kavach-app/shared/alertCopy.generated.ts
+//   node scripts/emit-caption-table.mjs > ../frontend/shared/alertCopy.generated.ts
 
 import { LANGUAGES, DISTANCE_BUCKETS, FAMILIES, phraseFor, clipKey }
   from '../src/i18n.mjs';

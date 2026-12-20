@@ -4,9 +4,9 @@
   "private": true,
   "description": "Dhundh Kavach frontend-only monorepo (shared WebSocket contracts, React Native mobile app, Next.js web dashboard)",
   "workspaces": [
-    "shared",
-    "mobile-app",
-    "web-dashboard"
+    "frontend/shared",
+    "frontend/mobile-app",
+    "frontend/web-dashboard"
   ],
   "scripts": {
     "mock-ws": "node shared/mock-ws-server.js",
